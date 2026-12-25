@@ -24,7 +24,8 @@ pub struct BoundedCommandOutput {
     pub stderr_truncated: bool,
 }
 
-/// Resolves an executable name to an absolute path on `PATH` (handling Windows `PATHEXT`)
+/// Resolves an executable name to an absolute path, preferring the copy
+/// bundled with the installer and falling back to `PATH` (Windows `PATHEXT`)
 /// so capability checks and conversion invocations always use the exact same binary.
 pub fn resolve_executable_path(program: &str) -> Option<PathBuf> {
     let direct = Path::new(program);
@@ -41,6 +42,31 @@ pub fn resolve_executable_path(program: &str) -> Option<PathBuf> {
                 .canonicalize()
                 .unwrap_or_else(|_| direct.to_path_buf())
         });
+    }
+
+    // Prefer the FFmpeg binaries bundled with the installer
+    // (src-tauri/resources/ffmpeg/, populated by the Windows build workflow)
+    // over whatever happens to be on PATH. Tauri places bundle resources
+    // next to the executable on Windows, either directly or under a
+    // resources/ subfolder depending on the installer, so check both.
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            let file_name = if cfg!(windows) && direct.extension().is_none() {
+                format!("{program}.exe")
+            } else {
+                program.to_string()
+            };
+            for candidate in [
+                exe_dir.join("resources").join("ffmpeg").join(&file_name),
+                exe_dir.join("ffmpeg").join(&file_name),
+                exe_dir.join("resources").join(&file_name),
+                exe_dir.join(&file_name),
+            ] {
+                if candidate.is_file() {
+                    return Some(candidate.canonicalize().unwrap_or(candidate));
+                }
+            }
+        }
     }
 
     let path_var = std::env::var_os("PATH")?;

@@ -2,7 +2,7 @@
 
 A local-first Windows desktop application that burns an embedded or external subtitle track into a new video file. Built with **Rust + Tauri 2 + TypeScript + FFmpeg**.
 
-> **Status: 1.0.0-rc.1 (release candidate).** Core logic is tested on Linux; **not yet verified on a real Windows machine**, and **FFmpeg is not bundled yet** — you must install an FFmpeg build with libass/HarfBuzz and put `ffmpeg.exe`/`ffprobe.exe` on PATH. Do not treat this as a finished consumer release until the Windows CI and a manual Windows test pass.
+> **Status: 1.0.0-rc.1 (release candidate).** Core logic is tested on Linux; **not yet verified on a real Windows machine**. The Windows installer built by the *Build Windows installer* workflow bundles `ffmpeg.exe`/`ffprobe.exe` (with the libass `subtitles` filter) under `resources/ffmpeg/`; building from source still requires an FFmpeg build with libass/HarfBuzz on PATH, and the workflow stages the bundled copies into `src-tauri/resources/ffmpeg/` before packaging. Do not treat this as a finished consumer release until the Windows CI and a manual Windows test pass.
 
 ## What works
 
@@ -21,7 +21,7 @@ A local-first Windows desktop application that burns an embedded or external sub
 - Real frame preview / seekable video preview.
 - Multi-file conversion queue.
 - Full custom output profiles and quality controls.
-- Bundled FFmpeg distribution, hardware encoding, font discovery and font installation.
+- Hardware encoding, font discovery and font installation.
 - Subtitle delay/synchronization controls.
 - Automated Windows end-to-end testing against a physical TV model.
 - Final product identity and theme selection. The current graphite/copper visual direction is provisional.
@@ -79,7 +79,7 @@ This is not a security sandbox for arbitrary third-party media decoders. Treat u
 
 ## Licensing
 
-SubHardener is licensed under **GPL-3.0-or-later** (see `LICENSE`). FFmpeg is **not bundled**; its licensing depends on the exact build you install. See `docs/LICENSING.md`.
+SubHardener is licensed under **GPL-3.0-or-later** (see `LICENSE`). The Windows installer bundles FFmpeg (see `resources/ffmpeg/FFMPEG-LICENSE.txt` in the install folder); its licensing depends on the exact build the workflow packages. See `docs/LICENSING.md`.
 
 ## Project structure
 
