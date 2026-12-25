@@ -57,7 +57,9 @@ pub fn resolve_executable_path(program: &str) -> Option<PathBuf> {
         }
         #[cfg(windows)]
         if candidate.is_file()
-            && candidate.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+            && candidate
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
         {
             return Some(candidate.canonicalize().unwrap_or(candidate));
         }
