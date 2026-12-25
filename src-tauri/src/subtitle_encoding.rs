@@ -996,6 +996,42 @@ pub fn wrap_persian_srt_lines_with_rle(text: &str) -> (String, bool) {
     (out, changed)
 }
 
+
+/// Wrap Persian ASS dialogue text in an RTL embedding so libass keeps
+/// mixed Persian/Latin punctuation order. Override tags stay outside.
+pub fn wrap_persian_ass_dialogue_with_rle(text: &str) -> (String, bool) {
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut changed = false;
+    for line in text.split_inclusive('\n') {
+        let (body, newline) = match line.strip_suffix('\n') {
+            Some(b) => (b.strip_suffix('\r').unwrap_or(b), if b.ends_with('\r') { "\r\n" } else { "\n" }),
+            None => (line, ""),
+        };
+        if !body.starts_with("Dialogue:") {
+            out.push_str(line);
+            continue;
+        }
+        let mut parts: Vec<&str> = body.splitn(10, ',').collect();
+        if parts.len() < 10 || !contains_arabic_or_persian(parts[9]) || parts[9].contains('\u{202B}') {
+            out.push_str(line);
+            continue;
+        }
+        let dialogue = parts[9];
+        let (tags, rest) = if dialogue.starts_with('{') {
+            match dialogue.find('}') {
+                Some(end) => dialogue.split_at(end + 1),
+                None => ("", dialogue),
+            }
+        } else { ("", dialogue) };
+        let wrapped = format!("{tags}\u{202B}{}\u{202C}", isolate_ltr_technical_tokens(rest));
+        parts[9] = &wrapped;
+        out.push_str(&parts.join(","));
+        out.push_str(newline);
+        changed = true;
+    }
+    (out, changed)
+}
+
 /// Prepares a subtitle file for FFmpeg/libass without ever modifying the original file.
 pub fn prepare_working_subtitle(
     original_path: &Path,
@@ -1013,7 +1049,9 @@ pub fn prepare_working_subtitle(
         .ok_or("متن زیرنویس پس از رمزگشایی در دسترس نیست.")?;
 
     let clean_decoded = decoded.strip_prefix('\u{FEFF}').unwrap_or(decoded);
-    let (final_text, rtl_wrapped) = if !report.is_ass_or_ssa && report.has_persian_or_arabic {
+    let (final_text, rtl_wrapped) = if report.is_ass_or_ssa && report.has_persian_or_arabic {
+        wrap_persian_ass_dialogue_with_rle(clean_decoded)
+    } else if !report.is_ass_or_ssa && report.has_persian_or_arabic {
         wrap_persian_srt_lines_with_rle(clean_decoded)
     } else {
         (clean_decoded.to_string(), false)
@@ -1095,6 +1133,15 @@ mod tests {
                 "CP1256 mismatch at byte 0x{byte:02X}"
             );
         }
+    }
+
+    #[test]
+    fn ass_persian_dialogue_is_rtl_wrapped_preserving_tags() {
+        let ass = "[Events]\nDialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,سلام! این یک زیرنویس ASS فارسی است.\nDialogue: 0,0:00:03.50,0:00:06.00,Default,,0,0,0,,{\\an8}این خط بالای صفحه است.\n";
+        let (out, changed) = wrap_persian_ass_dialogue_with_rle(ass);
+        assert!(changed);
+        assert!(out.contains("\u{202B}سلام!"));
+        assert!(out.contains("{\\an8}\u{202B}این خط"));
     }
 
     #[test]
