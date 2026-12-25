@@ -48,7 +48,8 @@
       "icons/icon.ico"
     ],
     "resources": [
-      "resources/ffmpeg/*"
+      "resources/ffmpeg/*",
+      "resources/fonts/*"
     ]
   }
 }

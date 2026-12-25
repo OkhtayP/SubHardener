@@ -1,3 +1,17 @@
+/* Vazirmatn (OFL-1.1) bundled for UI; TTF copies ship in resources/fonts for libass. */
+@font-face {
+  font-family: "Vazirmatn";
+  src: url("./assets/Vazirmatn-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Vazirmatn";
+  src: url("./assets/Vazirmatn-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+}
+
 /* ============================================================
    SubHardener — single coherent layout system
    Shell: [sidebar | main]. Main (convert view) is a CSS grid:

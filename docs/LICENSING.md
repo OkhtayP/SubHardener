@@ -4,16 +4,18 @@ SubHardener is licensed under **GPL-3.0-or-later**. The full license text is in
 the repository root `LICENSE` file, matching `package.json` and
 `src-tauri/Cargo.toml`.
 
-FFmpeg is a separate project and is **not bundled** with SubHardener. Its
-licensing depends on the precise FFmpeg build configuration, including whether
-GPL components such as `libx264` are enabled and whether nonfree components are
-present. Do not bundle an arbitrary FFmpeg executable in this repository. For a
-distributable product that bundles FFmpeg:
+## Bundled components in the Windows installers
 
-1. Select an FFmpeg build and configuration with libass/HarfBuzz.
-2. Review the license notices and source-offer obligations for that exact build.
-3. Review the licenses of Tauri, Rust crates, frontend packages, fonts and icons.
-4. Include notices and required source/build materials in the release.
+- **FFmpeg** — bundled under `resources/ffmpeg/` with its license text
+  (`FFMPEG-LICENSE.txt`). The Lite edition ships a minimal GPL build
+  (libx264, libass/HarfBuzz/FriBidi; pinned by SHA-256 in the workflow);
+  the Full edition ships the complete GPL build. FFmpeg source is available
+  from https://ffmpeg.org and from the respective build projects.
+- **Vazirmatn font** — bundled unmodified under `resources/fonts/`
+  (Regular + Bold TTF for libass, woff2 for the UI) under the
+  **SIL Open Font License 1.1**; see `resources/fonts/OFL.txt`.
+  Project: https://github.com/rastikerdar/vazirmatn
 
-Until that review is complete, the app expects the user to install FFmpeg
-separately and does not redistribute FFmpeg binaries.
+Building from source does not redistribute FFmpeg: provide your own build
+with the libass `subtitles` filter on PATH, or stage binaries into
+`src-tauri/resources/ffmpeg/` as the CI workflows do.
