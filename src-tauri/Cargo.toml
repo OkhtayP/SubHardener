@@ -1,0 +1,26 @@
+[package]
+name = "subhardener"
+version = "1.0.0-rc.1"
+description = "Local-first soft-subtitle to hard-subtitle video converter"
+authors = ["SubHardener Contributors"]
+license = "GPL-3.0-or-later"
+edition = "2024"
+rust-version = "1.94"
+
+[lib]
+name = "subhardener_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["process", "io-util", "sync"] }
+fs4 = "0.12"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "time"] }

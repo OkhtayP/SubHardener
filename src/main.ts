@@ -1,0 +1,960 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import "./style.css";
+
+type ToolStatus = {
+  ffmpegAvailable: boolean;
+  ffmpegVersion: string | null;
+  ffprobeAvailable: boolean;
+  ffprobeVersion: string | null;
+  message: string;
+};
+
+type PersianRenderingCapabilities = {
+  ffmpegAvailable: boolean;
+  ffmpegVersion: string | null;
+  ffprobeAvailable: boolean;
+  ffprobeVersion: string | null;
+  subtitlesFilterAvailable: boolean;
+  assFilterAvailable: boolean;
+  libassAvailable: boolean;
+  libassVersion: string | null;
+  harfbuzzAvailable: boolean | null;
+  harfbuzzVersion: string | null;
+  fribidiAvailable: boolean | null;
+  fribidiVersion: string | null;
+  fontProvider: string | null;
+  fontconfigInFfmpegBuild: boolean;
+  persianRenderingStatus: "confirmed" | "unconfirmed" | "unsupported";
+  summaryFa: string;
+  diagnosticsFa: string[];
+  warningsFa: string[];
+};
+
+type DiscoveredFont = {
+  family: string;
+  persianCapable: boolean;
+  source: string;
+  recommended: boolean;
+};
+
+type FontDiscoveryResult = {
+  fonts: DiscoveredFont[];
+  defaultFont: string | null;
+  persianFontCount: number;
+  warningFa: string | null;
+  bundledFontsDir: string | null;
+};
+
+type AudioStream = {
+  audioIndex: number;
+  globalIndex: number;
+  codec: string;
+  channels: number | null;
+  channelLayout: string | null;
+  sampleRate: number | null;
+  bitRate: number | null;
+  language: string | null;
+  title: string | null;
+  isDefault: boolean;
+};
+
+type SubtitleStream = {
+  subtitleIndex: number;
+  globalIndex: number;
+  codec: string;
+  subtitleKind: string;
+  language: string | null;
+  title: string | null;
+  supported: boolean;
+  unsupportedReason: string | null;
+};
+
+type MediaInfo = {
+  path: string;
+  fileName: string;
+  formatName: string;
+  durationSeconds: number;
+  durationKnown: boolean;
+  sizeBytes: number | null;
+  bitRate: number | null;
+  videoCodec: string | null;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  sampleAspectRatio: string | null;
+  displayAspectRatio: string | null;
+  rotation: number;
+  audioStreams: AudioStream[];
+  subtitleStreams: SubtitleStream[];
+};
+
+type ExternalSubtitleCheck = {
+  path: string;
+  formatLabel: string;
+  isBitmap: boolean;
+  supported: boolean;
+  message: string;
+  detectedEncoding: string | null;
+  encodingConfidence: string | null;
+  needsNormalization: boolean;
+  isAssOrSsa: boolean;
+  hasCustomStyles: boolean;
+  styleCount: number;
+  hasOverrideTags: boolean;
+  referencedFonts: string[];
+  warnings: string[];
+};
+
+type SizeEstimate = {
+  estimatedBytes: number | null;
+  minBytes: number | null;
+  maxBytes: number | null;
+  disclaimer: string;
+};
+
+type OutputContainer = "mp4" | "mkv";
+type OutputProfile = "standard" | "tvCompatible" | "highQuality" | "custom";
+type AudioMode = "auto" | "copy" | "aac";
+type VideoPreset =
+  | "ultrafast"
+  | "superfast"
+  | "veryfast"
+  | "faster"
+  | "fast"
+  | "medium"
+  | "slow"
+  | "slower"
+  | "veryslow";
+
+type Progress = {
+  percent: number;
+  indeterminate: boolean;
+  outTimeSeconds: number;
+  speed: string;
+  state: string;
+};
+
+type SubtitleSource =
+  | { kind: "embedded"; subtitleIndex: number }
+  | { kind: "external"; subtitlePath: string };
+
+const PROFILE_DESCRIPTIONS: Record<OutputProfile, string> = {
+  standard: "تعادل بهینه بین کیفیت، حجم و سرعت (H.264 · CRF 20 · Medium · yuv420p).",
+  tvCompatible:
+    "پروفایل محافظه‌کارانه (H.264 Main + سطح تطبیقی بر اساس رزولوشن/نرخ فریم + صدای استریو AAC-LC) مناسب تلویزیون‌های قدیمی.",
+  highQuality: "کیفیت بالاتر و حفظ جزئیات بیشتر (H.264 · CRF 17 · Slow · حفظ حداکثری کیفیت صدا).",
+  custom: "کنترل کامل CRF، Preset، کانتینر خروجی و نحوه پردازش ترک‌های صوتی."
+};
+
+let media: MediaInfo | null = null;
+let externalSubtitle: string | null = null;
+let externalSubtitleInfo: ExternalSubtitleCheck | null = null;
+let selectedSubtitleIndex: number | null = null;
+let selectedAudioIndices = new Set<number>();
+let selectedContainer: OutputContainer = "mp4";
+let selectedProfile: OutputProfile = "standard";
+let persianCaps: PersianRenderingCapabilities | null = null;
+let discoveredFonts: FontDiscoveryResult | null = null;
+let busy = false;
+
+const app = document.querySelector<HTMLDivElement>("#app")!;
+
+app.innerHTML = `
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand-lockup">
+        <div class="brand-mark">S<span>•</span></div>
+        <div><div class="brand-name">SUBHARDENER</div><div class="brand-subtitle">VIDEO WORKSHOP</div></div>
+      </div>
+      <div class="workspace-label">فضای کار</div>
+      <nav class="nav-list" aria-label="ناوبری اصلی">
+        <button class="nav-item active" data-view="convert"><span class="nav-icon">◫</span><span>تبدیل زیرنویس</span><kbd>01</kbd></button>
+        <button class="nav-item" data-view="queue"><span class="nav-icon">≡</span><span>صف پردازش</span><kbd>02</kbd></button>
+        <button class="nav-item" data-view="settings"><span class="nav-icon">⌘</span><span>تنظیمات</span><kbd>03</kbd></button>
+      </nav>
+      <div class="sidebar-spacer"></div>
+      <div class="privacy-card"><span class="privacy-dot"></span><div><strong>پردازش محلی</strong><small>فایل‌ها از دستگاه خارج نمی‌شوند</small></div><span class="lock-icon">⌑</span></div>
+      <div class="sidebar-footer"><span>BUILD 1.0.0-RC.1</span><span>WINDOWS DESKTOP</span></div>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar">
+        <div class="breadcrumb"><span>کارگاه ویدئو</span><i>/</i><strong>تبدیل زیرنویس</strong></div>
+        <div class="topbar-right"><span class="engine-indicator" id="engine-status"><span class="status-led"></span> در حال بررسی موتور</span><span class="top-divider"></span><span class="avatar">SH</span></div>
+      </header>
+
+      <section class="page-content" id="convert-view">
+        <div class="page-heading">
+          <div><div class="eyebrow">SUBTITLE BURN-IN / 01</div><h1>زیرنویس را به تصویر <em>بچسبان.</em></h1><p>ترک زیرنویس و صدا را انتخاب کن، پروفایل سازگار با تلویزیون را تنظیم کن و خروجی مستقل بساز.</p></div>
+          <div class="heading-mark"><span>SH</span><small>LOCAL<br>PIPELINE</small></div>
+        </div>
+
+        <div id="persian-capability-banner" class="info-banner hidden"></div>
+
+        <div class="workspace-grid">
+          <div class="primary-column">
+            <section class="panel source-panel">
+              <div class="panel-heading"><div class="step-number">01</div><div><h2>فایل ویدئو</h2><p>یک فایل ویدئویی برای شروع انتخاب کن.</p></div><span class="panel-index">SOURCE</span></div>
+              <div class="drop-zone" id="video-dropzone">
+                <div class="drop-glyph"><span>＋</span><i></i></div>
+                <strong id="drop-title">ویدئو را اینجا انتخاب کن</strong>
+                <span id="drop-caption">MKV · MP4 · MOV · AVI · WebM و فرمت‌های متداول</span>
+                <button class="button button-secondary" id="choose-video">انتخاب فایل از سیستم <span>↖</span></button>
+              </div>
+              <div class="media-card hidden" id="media-card">
+                <div class="file-emblem">VID</div>
+                <div class="media-main"><strong id="media-name"></strong><span id="media-meta"></span></div>
+                <button class="icon-button" id="remove-video" title="حذف فایل انتخاب‌شده">×</button>
+              </div>
+              <div class="media-facts hidden" id="media-facts"></div>
+            </section>
+
+            <section class="panel subtitle-panel">
+              <div class="panel-heading"><div class="step-number">02</div><div><h2>منبع زیرنویس</h2><p>یک ترک متنی داخلی یا فایل زیرنویس جداگانه انتخاب کن.</p></div><span class="panel-index">SUBTITLE</span></div>
+              <div id="subtitle-empty" class="empty-note">ابتدا یک ویدئو انتخاب کن تا ترک‌های زیرنویس آن بررسی شوند.</div>
+              <div id="subtitle-list" class="subtitle-list hidden"></div>
+              <div class="external-row"><div><strong>زیرنویس جداگانه داری؟</strong><span id="external-label">فایل SRT، ASS، SSA یا VTT را اضافه کن.</span></div><button class="button button-outline" id="choose-subtitle">افزودن فایل <span>＋</span></button></div>
+              <div id="subtitle-meta-card" class="subtitle-meta-card hidden"></div>
+              <div id="subtitle-warning" class="warning-box hidden"></div>
+              <button class="clear-external hidden" id="clear-external">حذف زیرنویس خارجی</button>
+            </section>
+
+            <section class="panel audio-panel">
+              <div class="panel-heading"><div class="step-number">03</div><div><h2>ترک‌های صوتی</h2><p>یک یا چند ترک صوتی و نحوه پردازش صدا را انتخاب کن.</p></div><span class="panel-index">AUDIO</span></div>
+              <div id="audio-empty" class="empty-note">ابتدا یک ویدئو انتخاب کن تا ترک‌های صوتی آن شناسایی شوند.</div>
+              <div id="audio-list" class="audio-list hidden"></div>
+              <div class="audio-controls">
+                <div>
+                  <label class="field-label" for="audio-mode">حالت پردازش صدا</label>
+                  <select id="audio-mode" class="select-control">
+                    <option value="auto" selected>خودکار (کپی در صورت سازگاری، وگرنه AAC)</option>
+                    <option value="copy">کپی مستقیم (Stream Copy بدون افت کیفیت)</option>
+                    <option value="aac">تبدیل به AAC-LC (سازگاری گسترده)</option>
+                  </select>
+                </div>
+                <label class="checkbox-row">
+                  <input type="checkbox" id="stereo-downmix" />
+                  <span>تبدیل صدای چندکاناله (5.1) به استریو برای تلویزیون‌های قدیمی</span>
+                </label>
+              </div>
+            </section>
+
+            <section class="panel output-panel">
+              <div class="panel-heading"><div class="step-number">04</div><div><h2>فرمت و پروفایل خروجی</h2><p>ظرف خروجی و پروفایل سازگاری را انتخاب کن.</p></div><span class="panel-index">OUTPUT</span></div>
+              <div class="profile-row">
+                <button type="button" class="profile-option selected" data-container="mp4"><span class="profile-check">✓</span><div><strong>MP4 · H.264</strong><span>سازگاری گسترده با تلویزیون‌ها</span></div><b>ACTIVE</b></button>
+                <button type="button" class="profile-option" data-container="mkv"><span class="profile-check muted">○</span><div><strong>MKV · H.264</strong><span>پشتیبانی عالی از چند ترک صوتی</span></div><b>MKV</b></button>
+              </div>
+
+              <div class="profile-selector">
+                <label class="field-label" for="output-profile">پروفایل خروجی</label>
+                <select id="output-profile" class="select-control">
+                  <option value="standard" selected>Standard — متعادل و استاندارد</option>
+                  <option value="tvCompatible">TV Compatible — سازگار با تلویزیون‌های قدیمی</option>
+                  <option value="highQuality">High Quality — کیفیت بالا</option>
+                  <option value="custom">Custom — تنظیم دستی CRF و Preset</option>
+                </select>
+                <div class="profile-desc" id="profile-desc">${PROFILE_DESCRIPTIONS.standard}</div>
+              </div>
+
+              <div class="custom-output-grid hidden" id="custom-output-grid">
+                <div>
+                  <div class="range-heading"><label class="field-label" for="crf-slider">کیفیت (CRF)</label><output id="crf-value">20</output></div>
+                  <input id="crf-slider" type="range" min="14" max="32" value="20" />
+                  <small class="field-hint">عدد کمتر = کیفیت بالاتر و حجم بیشتر (بازه مجاز: 14 تا 32)</small>
+                </div>
+                <div>
+                  <label class="field-label" for="preset-select">سرعت/فشرده‌سازی (Preset)</label>
+                  <select id="preset-select" class="select-control">
+                    <option value="veryfast">veryfast (سریع‌تر)</option>
+                    <option value="faster">faster</option>
+                    <option value="fast">fast</option>
+                    <option value="medium" selected>medium (پیشنهادی)</option>
+                    <option value="slow">slow (فشرده‌سازی بهتر)</option>
+                    <option value="slower">slower</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="estimate-box hidden" id="estimate-box">
+                <strong id="estimate-value">حجم تخمینی خروجی: —</strong>
+                <small id="estimate-disclaimer"></small>
+              </div>
+            </section>
+          </div>
+
+          <aside class="settings-column">
+            <section class="panel style-panel">
+              <div class="panel-heading"><div class="step-number">05</div><div><h2>ظاهر زیرنویس</h2><p>فونت فارسی، حفظ استایل ASS و تنظیمات رندر</p></div><span class="panel-index">STYLE</span></div>
+              <div class="subtitle-preview"><div class="preview-top"><span>TYPE PREVIEW</span><span class="preview-live"><i></i> SAMPLE</span></div><div class="preview-screen"><div class="film-grain"></div><span id="preview-text">این یک نمونه از زیرنویس فارسی است</span></div><div class="preview-caption">نمونه تایپوگرافی — پیش‌نمایش روی فریم واقعی در Phase 4 اضافه می‌شود.</div></div>
+              <label class="field-label" for="font-name">خانواده فونت (فونت‌های شناسایی‌شده سیستم)</label>
+              <select id="font-name" class="select-control"><option selected>در حال شناسایی فونت‌ها…</option></select>
+              <div id="font-warning" class="warning-box hidden"></div>
+              <label class="checkbox-row style-checkbox">
+                <input type="checkbox" id="preserve-ass-style" checked />
+                <span>حفظ استایل اصلی فایل ASS/SSA (رنگ، جایگاه، فونت و حاشیه)</span>
+              </label>
+              <div id="style-mode-hint" class="field-hint">برای فایل‌های SRT تنظیمات زیر اعمال می‌شود؛ برای ASS/SSA استایل اصلی حفظ می‌شود.</div>
+              <div class="range-heading"><label class="field-label" for="font-size">اندازه نوشته</label><output id="font-size-value">28 px</output></div>
+              <input id="font-size" type="range" min="16" max="48" value="28" />
+              <div class="range-heading"><label class="field-label" for="outline">ضخامت حاشیه</label><output id="outline-value">2</output></div>
+              <input id="outline" type="range" min="0" max="6" value="2" />
+              <div class="range-heading"><label class="field-label" for="margin">فاصله از پایین</label><output id="margin-value">32 px</output></div>
+              <input id="margin" type="range" min="0" max="100" value="32" />
+              <div class="style-note" id="persian-style-note"><span>✳</span> در حال بررسی پشتیبانی HarfBuzz و FriBidi برای رندر فارسی…</div>
+            </section>
+            <section class="panel run-panel">
+              <div class="run-head"><div><span class="panel-index">READY WHEN YOU ARE</span><h2>آماده‌سازی خروجی</h2></div><div class="run-icon">↗</div></div>
+              <div class="progress-wrap hidden" id="progress-wrap"><div class="progress-meta"><span id="progress-state">در حال تبدیل…</span><strong id="progress-percent">0%</strong></div><div class="progress-track"><div id="progress-bar"></div></div><div class="progress-speed" id="progress-speed">سرعت: —</div></div>
+              <button class="button button-primary" id="convert-button" disabled><span class="button-play">▶</span> شروع تبدیل <span class="button-arrow">←</span></button>
+              <button class="button button-cancel hidden" id="cancel-button">لغو تبدیل</button>
+              <div class="run-hint" id="run-hint">برای شروع، فایل ویدئو و زیرنویس را انتخاب کن.</div>
+            </section>
+          </aside>
+        </div>
+        <footer class="page-footer"><span>SUBHARDENER / LOCAL MEDIA TOOL</span><span>ساخته‌شده برای پخش ساده‌تر، روی هر صفحه‌نمایشی.</span></footer>
+      </section>
+
+      <section class="page-content secondary-view hidden" id="queue-view"><div class="page-heading"><div><div class="eyebrow">PROCESS MANAGER / 02</div><h1>صف <em>پردازش</em></h1><p>مدیریت تبدیل‌های جاری و بعدی.</p></div></div><div class="panel coming-soon"><span class="coming-mark">≡</span><h2>صف چندفایلی در Phase 5</h2><p>نسخه فعلی یک تبدیل را در هر لحظه اجرا می‌کند. مدیریت صف و پردازش دسته‌ای در Phase 5 پیاده‌سازی می‌شود.</p></div></section>
+      <section class="page-content secondary-view hidden" id="settings-view"><div class="page-heading"><div><div class="eyebrow">APPLICATION / 03</div><h1>تنظیمات <em>برنامه</em></h1><p>وضعیت موتورهای موردنیاز، پشتیبانی فارسی (libass / HarfBuzz / FriBidi) و فونت‌ها.</p></div></div><div class="panel tool-panel"><h2>موتورهای پردازش و پشتیبانی فارسی</h2><div id="tool-details" class="tool-details">در حال بررسی…</div><button class="button button-outline" id="recheck-tools">بررسی دوباره</button></div></section>
+      <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    </main>
+  </div>
+`;
+
+const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
+const toast = (message: string, isError = false) => {
+  const node = $("#toast");
+  node.textContent = message;
+  node.classList.toggle("error", isError);
+  node.classList.add("show");
+  window.setTimeout(() => node.classList.remove("show"), 4600);
+};
+const escapeHtml = (value: string) =>
+  value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char] ?? char));
+const prettyDuration = (seconds: number, known = true) => {
+  if (!known || !Number.isFinite(seconds) || seconds <= 0) return "نامشخص";
+  const total = Math.floor(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return h ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
+};
+const prettyBytes = (bytes: number | null) => {
+  if (!bytes) return "حجم نامشخص";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return `${value.toFixed(unit > 1 ? 1 : 0)} ${units[unit]}`;
+};
+const baseName = (path: string) => path.split(/[\\/]/).pop() || "video";
+
+function getCurrentOutputSettings() {
+  return {
+    container: selectedContainer,
+    profile: selectedProfile,
+    crf: Number(($("#crf-slider") as HTMLInputElement).value),
+    preset: ($("#preset-select") as HTMLSelectElement).value as VideoPreset
+  };
+}
+
+function getCurrentAudioSettings() {
+  return {
+    selectedAudioIndices: media ? Array.from(selectedAudioIndices).sort((a, b) => a - b) : null,
+    mode: ($("#audio-mode") as HTMLSelectElement).value as AudioMode,
+    aacBitrateKbps: null,
+    stereoDownmix: ($("#stereo-downmix") as HTMLInputElement).checked
+  };
+}
+
+function isSelectedSubtitleAss(): boolean {
+  if (externalSubtitleInfo) {
+    return externalSubtitleInfo.isAssOrSsa;
+  }
+  if (media && selectedSubtitleIndex !== null) {
+    const track = media.subtitleStreams.find((t) => t.subtitleIndex === selectedSubtitleIndex);
+    return track ? track.codec === "ass" || track.codec === "ssa" : false;
+  }
+  return false;
+}
+
+function updateStyleModeHint() {
+  const preserve = ($("#preserve-ass-style") as HTMLInputElement).checked;
+  const isAss = isSelectedSubtitleAss();
+  const hint = $("#style-mode-hint");
+  if (isAss && preserve) {
+    hint.textContent = "استایل اصلی فایل ASS/SSA (فونت، رنگ، سایه و جایگاه) بدون دستکاری حفظ می‌شود.";
+  } else if (isAss && !preserve) {
+    hint.textContent = "حفظ استایل ASS خاموش است؛ فونت و اندازه انتخابی زیر جایگزین استایل اصلی می‌شود.";
+  } else {
+    hint.textContent = "برای زیرنویس متنی (SRT/VTT) فونت و تنظیمات زیر به‌همراه اصلاح جهت راست‌به‌چپ فارسی اعمال می‌شود.";
+  }
+}
+
+function renderExternalSubtitleMeta() {
+  const card = $("#subtitle-meta-card");
+  const warn = $("#subtitle-warning");
+  if (!externalSubtitleInfo || !externalSubtitle) {
+    card.classList.add("hidden");
+    return;
+  }
+
+  const info = externalSubtitleInfo;
+  const preserve = ($("#preserve-ass-style") as HTMLInputElement).checked;
+  const encLabel = info.detectedEncoding ?? "نامشخص";
+  const normBadge = info.needsNormalization ? "تبدیل خودکار موقت به UTF-8" : "آماده بدون نیاز به تبدیل انکدینگ";
+  const styleBadge = info.isAssOrSsa
+    ? preserve
+      ? `حفظ استایل اصلی ASS (${info.styleCount} استایل)`
+      : "بازنویسی استایل با تنظیمات کاربر"
+    : "اعمال تنظیمات ظاهر + اصلاح جهت RTL";
+
+  card.innerHTML = `
+    <div class="meta-pill-row">
+      <span class="meta-pill">فایل: <strong>${escapeHtml(baseName(info.path))}</strong></span>
+      <span class="meta-pill">فرمت: <strong>${escapeHtml(info.formatLabel)}</strong></span>
+      <span class="meta-pill">انکدینگ: <strong>${escapeHtml(encLabel)}</strong></span>
+      <span class="meta-pill">وضعیت: <strong>${escapeHtml(normBadge)}</strong></span>
+      <span class="meta-pill">استایل: <strong>${escapeHtml(styleBadge)}</strong></span>
+    </div>
+  `;
+  card.classList.remove("hidden");
+
+  const warnings = [...info.warnings];
+  if (info.isAssOrSsa && info.referencedFonts.length > 0 && discoveredFonts) {
+    const installedLower = new Set(discoveredFonts.fonts.map((f) => f.family.toLowerCase()));
+    const missing = info.referencedFonts.filter((rf) => !installedLower.has(rf.toLowerCase()));
+    if (missing.length > 0) {
+      warnings.push(
+        `فونت(های) استفاده‌شده در فایل ASS روی سیستم پیدا نشدند (${missing.join("، ")})؛ موتور libass از فونت جایگزین استفاده خواهد کرد.`
+      );
+    }
+  }
+
+  if (warnings.length > 0) {
+    warn.textContent = warnings.join(" ");
+    warn.classList.remove("hidden");
+  } else {
+    warn.classList.add("hidden");
+  }
+}
+
+async function refreshSizeEstimate() {
+  const box = $("#estimate-box");
+  if (!media) {
+    box.classList.add("hidden");
+    return;
+  }
+  try {
+    const est = await invoke<SizeEstimate>("estimate_output_size", {
+      inputPath: media.path,
+      outputSettings: getCurrentOutputSettings(),
+      audioSettings: getCurrentAudioSettings()
+    });
+    box.classList.remove("hidden");
+    if (est.estimatedBytes && est.minBytes && est.maxBytes) {
+      $("#estimate-value").textContent = `حجم تخمینی خروجی: حدود ${prettyBytes(est.estimatedBytes)} (بازه ${prettyBytes(est.minBytes)} تا ${prettyBytes(est.maxBytes)})`;
+    } else {
+      $("#estimate-value").textContent = "حجم تخمینی خروجی: قابل محاسبه نیست (مدت‌زمان نامشخص یا تنظیمات ناسازگار)";
+    }
+    $("#estimate-disclaimer").textContent = est.disclaimer;
+  } catch {
+    box.classList.add("hidden");
+  }
+}
+
+function renderAudioOptions() {
+  const list = $("#audio-list");
+  const empty = $("#audio-empty");
+  if (!media) {
+    list.classList.add("hidden");
+    empty.classList.remove("hidden");
+    empty.textContent = "ابتدا یک ویدئو انتخاب کن تا ترک‌های صوتی آن شناسایی شوند.";
+    return;
+  }
+  if (!media.audioStreams.length) {
+    list.classList.add("hidden");
+    empty.classList.remove("hidden");
+    empty.textContent = "این فایل هیچ ترک صوتی ندارد؛ ویدئو بدون صدا تبدیل می‌شود.";
+    return;
+  }
+  empty.classList.add("hidden");
+  list.classList.remove("hidden");
+  list.innerHTML = media.audioStreams
+    .map((track) => {
+      const checked = selectedAudioIndices.has(track.audioIndex);
+      const title = track.title || track.language || `ترک صوتی ${track.audioIndex + 1}`;
+      const ch = track.channelLayout || (track.channels ? `${track.channels}ch` : "?");
+      const br = track.bitRate ? ` · ${Math.round(track.bitRate / 1000)} kbps` : "";
+      const detail = `Stream #${track.globalIndex} · ${track.codec.toUpperCase()} · ${ch}${track.language ? ` · ${track.language}` : ""}${br}`;
+      return `<label class="audio-option ${checked ? "selected" : ""}"><input type="checkbox" data-audio-index="${track.audioIndex}" ${checked ? "checked" : ""} /><span class="subtitle-option-main"><strong>${escapeHtml(title)}${track.isDefault ? " (پیش‌فرض)" : ""}</strong><small>${escapeHtml(detail)}</small></span><span class="track-tag">${escapeHtml(track.codec.toUpperCase())}</span></label>`;
+    })
+    .join("");
+
+  list.querySelectorAll<HTMLInputElement>("[data-audio-index]").forEach((cb) => {
+    cb.addEventListener("change", () => {
+      const idx = Number(cb.dataset.audioIndex);
+      if (cb.checked) selectedAudioIndices.add(idx);
+      else selectedAudioIndices.delete(idx);
+      renderAudioOptions();
+      void refreshSizeEstimate();
+    });
+  });
+}
+
+function renderSubtitleOptions() {
+  const list = $("#subtitle-list");
+  const empty = $("#subtitle-empty");
+  if (!media) {
+    list.classList.add("hidden");
+    empty.classList.remove("hidden");
+    empty.textContent = "ابتدا یک ویدئو انتخاب کن تا ترک‌های زیرنویس آن بررسی شوند.";
+    return;
+  }
+  if (!media.subtitleStreams.length) {
+    list.classList.add("hidden");
+    empty.classList.remove("hidden");
+    empty.textContent = "در این ویدئو ترک زیرنویس داخلی پیدا نشد؛ می‌توانی فایل خارجی اضافه کنی.";
+    return;
+  }
+  empty.classList.add("hidden");
+  list.classList.remove("hidden");
+  list.innerHTML = media.subtitleStreams
+    .map((track) => {
+      const title = track.title || track.language || `ترک ${track.subtitleIndex + 1}`;
+      const detail = `Stream #${track.globalIndex} · ${track.codec}${track.language ? ` · ${track.language}` : ""}`;
+      const isSelected = selectedSubtitleIndex === track.subtitleIndex && !externalSubtitle;
+      const unavailable = !track.supported;
+      const reason = track.unsupportedReason || "در این نسخه پشتیبانی نمی‌شود (زیرنویس تصویری)";
+      return `<button class="subtitle-option ${isSelected ? "selected" : ""} ${unavailable ? "unsupported" : ""}" data-sub-index="${track.subtitleIndex}" ${unavailable ? "disabled" : ""}><span class="radio-dot"></span><span class="subtitle-option-main"><strong>${escapeHtml(title)}</strong><small>${escapeHtml(detail)}${unavailable ? ` · ${escapeHtml(reason)}` : ""}</small></span><span class="track-tag">${escapeHtml(track.codec.toUpperCase())}</span></button>`;
+    })
+    .join("");
+  list.querySelectorAll<HTMLButtonElement>("[data-sub-index]").forEach((button) => {
+    button.addEventListener("click", () => {
+      selectedSubtitleIndex = Number(button.dataset.subIndex);
+      externalSubtitle = null;
+      externalSubtitleInfo = null;
+      $("#external-label").textContent = "فایل SRT، ASS، SSA یا VTT را اضافه کن.";
+      $("#subtitle-meta-card").classList.add("hidden");
+      $("#subtitle-warning").classList.add("hidden");
+      $("#clear-external").classList.add("hidden");
+      renderSubtitleOptions();
+      updateStyleModeHint();
+      refreshReadyState();
+    });
+  });
+}
+
+function refreshMediaCard() {
+  const card = $("#media-card");
+  const facts = $("#media-facts");
+  if (!media) {
+    $("#video-dropzone").classList.remove("hidden");
+    card.classList.add("hidden");
+    facts.classList.add("hidden");
+    return;
+  }
+  $("#video-dropzone").classList.add("hidden");
+  card.classList.remove("hidden");
+  facts.classList.remove("hidden");
+  $("#media-name").textContent = media.fileName;
+  const fpsPart = media.fps ? ` · ${media.fps.toFixed(2).replace(/\.00$/, "")} fps` : "";
+  const rotPart = media.rotation ? ` · چرخش ${media.rotation}°` : "";
+  $("#media-meta").textContent = `${media.width ?? "?"} × ${media.height ?? "?"}${fpsPart} · ${media.videoCodec ?? "codec نامشخص"}${rotPart}`;
+  facts.innerHTML = `<span><b>${prettyDuration(media.durationSeconds, media.durationKnown)}</b><small>مدت</small></span><span><b>${prettyBytes(media.sizeBytes)}</b><small>حجم</small></span><span><b>${media.audioStreams.length}</b><small>ترک صوتی</small></span><span><b>${media.subtitleStreams.length}</b><small>زیرنویس داخلی</small></span>`;
+}
+
+function refreshReadyState() {
+  const hasSubtitle = externalSubtitle !== null || selectedSubtitleIndex !== null;
+  const engineUnsupported = persianCaps?.persianRenderingStatus === "unsupported";
+  const ready = !!media && hasSubtitle && !busy && !engineUnsupported;
+  $("#convert-button").toggleAttribute("disabled", !ready);
+  $("#run-hint").textContent = engineUnsupported
+    ? "پشتیبانی رندر فارسی در FFmpeg/libass ناقص است؛ ابتدا جزئیات را در بخش تنظیمات بررسی کن."
+    : !media
+      ? "ابتدا یک فایل ویدئو انتخاب کن."
+      : !hasSubtitle
+        ? "حالا یک ترک متنی داخلی یا فایل زیرنویس خارجی انتخاب کن."
+        : "همه‌چیز آماده است؛ خروجی در یک فایل جدید و بدون بازنویسی فایل‌های موجود ذخیره می‌شود.";
+}
+
+async function selectVideo() {
+  const selected = await open({
+    multiple: false,
+    directory: false,
+    title: "انتخاب فایل ویدئو",
+    filters: [{ name: "Video", extensions: ["mkv", "mp4", "m4v", "mov", "avi", "webm", "ts", "mpeg", "mpg"] }]
+  });
+  if (typeof selected !== "string") return;
+  try {
+    const result = await invoke<MediaInfo>("probe_media", { inputPath: selected });
+    media = result;
+    selectedSubtitleIndex = result.subtitleStreams.find((track) => track.supported)?.subtitleIndex ?? null;
+    selectedAudioIndices = new Set(result.audioStreams.map((a) => a.audioIndex));
+    externalSubtitle = null;
+    externalSubtitleInfo = null;
+    $("#external-label").textContent = "فایل SRT، ASS، SSA یا VTT را اضافه کن.";
+    $("#subtitle-meta-card").classList.add("hidden");
+    $("#subtitle-warning").classList.add("hidden");
+    $("#clear-external").classList.add("hidden");
+    refreshMediaCard();
+    renderSubtitleOptions();
+    renderAudioOptions();
+    updateStyleModeHint();
+    refreshReadyState();
+    void refreshSizeEstimate();
+    toast("ویدئو با موفقیت تحلیل شد.");
+  } catch (error) {
+    toast(String(error), true);
+  }
+}
+
+async function selectExternalSubtitle() {
+  const selected = await open({
+    multiple: false,
+    directory: false,
+    title: "انتخاب فایل زیرنویس",
+    filters: [{ name: "Subtitle", extensions: ["srt", "ass", "ssa", "vtt", "sub", "idx", "sup"] }]
+  });
+  if (typeof selected !== "string") return;
+
+  try {
+    const check = await invoke<ExternalSubtitleCheck>("inspect_external_subtitle", { subtitlePath: selected });
+    const warn = $("#subtitle-warning");
+    if (!check.supported) {
+      externalSubtitle = null;
+      externalSubtitleInfo = null;
+      $("#subtitle-meta-card").classList.add("hidden");
+      warn.textContent = check.message;
+      warn.classList.remove("hidden");
+      $("#clear-external").classList.add("hidden");
+      renderSubtitleOptions();
+      updateStyleModeHint();
+      refreshReadyState();
+      toast(check.message, true);
+      return;
+    }
+    externalSubtitle = selected;
+    externalSubtitleInfo = check;
+    selectedSubtitleIndex = null;
+    $("#external-label").textContent = `${baseName(selected)} (${check.formatLabel}${check.detectedEncoding ? ` · ${check.detectedEncoding}` : ""})`;
+    $("#clear-external").classList.remove("hidden");
+    renderSubtitleOptions();
+    renderExternalSubtitleMeta();
+    updateStyleModeHint();
+    refreshReadyState();
+    toast("زیرنویس خارجی معتبر انتخاب شد.");
+  } catch (error) {
+    toast(String(error), true);
+  }
+}
+
+async function beginConversion() {
+  if (!media || busy) return;
+  const subtitleSource: SubtitleSource | null = externalSubtitle
+    ? { kind: "external", subtitlePath: externalSubtitle }
+    : selectedSubtitleIndex !== null
+      ? { kind: "embedded", subtitleIndex: selectedSubtitleIndex }
+      : null;
+  if (!subtitleSource) return;
+
+  const stem = baseName(media.path).replace(/\.[^.]+$/, "");
+  const ext = selectedContainer;
+  const destination = await save({
+    title: "ذخیره ویدئوی HardSub",
+    defaultPath: `${stem}-hardsub.${ext}`,
+    filters:
+      ext === "mkv"
+        ? [{ name: "MKV Video", extensions: ["mkv"] }]
+        : [{ name: "MP4 Video", extensions: ["mp4"] }]
+  });
+  if (!destination) return;
+
+  busy = true;
+  refreshReadyState();
+  $("#progress-wrap").classList.remove("hidden");
+  $("#cancel-button").classList.remove("hidden");
+  $("#convert-button").classList.add("busy-button");
+  $("#progress-state").textContent = "در حال آماده‌سازی…";
+  $("#progress-percent").textContent = "0%";
+  $("#progress-bar").classList.remove("indeterminate");
+  $("#progress-bar").setAttribute("style", "width: 0%");
+
+  try {
+    await invoke("start_conversion", {
+      request: {
+        inputPath: media.path,
+        outputPath: destination,
+        subtitleSource,
+        style: {
+          fontName: ($("#font-name") as HTMLSelectElement).value,
+          fontSize: Number(($("#font-size") as HTMLInputElement).value),
+          outline: Number(($("#outline") as HTMLInputElement).value),
+          bottomMargin: Number(($("#margin") as HTMLInputElement).value),
+          preserveAssStyle: ($("#preserve-ass-style") as HTMLInputElement).checked,
+          fontsDir: discoveredFonts?.bundledFontsDir ?? null
+        },
+        outputSettings: getCurrentOutputSettings(),
+        audioSettings: getCurrentAudioSettings()
+      }
+    });
+    toast("تبدیل با موفقیت پایان یافت.");
+  } catch (error) {
+    toast(String(error), true);
+  } finally {
+    busy = false;
+    $("#cancel-button").classList.add("hidden");
+    $("#convert-button").classList.remove("busy-button");
+    refreshReadyState();
+  }
+}
+
+function updatePreview() {
+  const font = ($("#font-name") as HTMLSelectElement).value;
+  const size = Number(($("#font-size") as HTMLInputElement).value);
+  const outline = Number(($("#outline") as HTMLInputElement).value);
+  const margin = Number(($("#margin") as HTMLInputElement).value);
+  $("#font-size-value").textContent = `${size} px`;
+  $("#outline-value").textContent = String(outline);
+  $("#margin-value").textContent = `${margin} px`;
+  const preview = $("#preview-text");
+  preview.style.fontFamily = `"${font}", "Tahoma", sans-serif`;
+  preview.style.fontSize = `${Math.max(14, size * 0.55)}px`;
+  preview.style.textShadow = `0 2px ${Math.max(1, outline)}px #000, 1px 1px #000, -1px -1px #000`;
+  preview.style.bottom = `${Math.max(8, margin / 4)}px`;
+}
+
+async function refreshFonts() {
+  const select = $("#font-name") as HTMLSelectElement;
+  const warn = $("#font-warning");
+  try {
+    const result = await invoke<FontDiscoveryResult>("discover_fonts");
+    discoveredFonts = result;
+    const persianFonts = result.fonts.filter((f) => f.persianCapable);
+    const listToShow = persianFonts.length > 0 ? persianFonts : result.fonts;
+
+    if (listToShow.length === 0) {
+      select.innerHTML = `<option value="Tahoma">Tahoma (پیش‌فرض — در سیستم تأیید نشد)</option>`;
+    } else {
+      select.innerHTML = listToShow
+        .map((f) => {
+          const badge = f.recommended ? " ★ فارسی پیشنهادی" : f.persianCapable ? " · فارسی" : "";
+          const isDefault = result.defaultFont && f.family.toLowerCase() === result.defaultFont.toLowerCase();
+          return `<option value="${escapeHtml(f.family)}" ${isDefault ? "selected" : ""}>${escapeHtml(f.family)}${badge}</option>`;
+        })
+        .join("");
+    }
+
+    if (result.warningFa) {
+      warn.textContent = result.warningFa;
+      warn.classList.remove("hidden");
+    } else {
+      warn.classList.add("hidden");
+    }
+    updatePreview();
+    renderExternalSubtitleMeta();
+  } catch {
+    select.innerHTML = `<option selected>Tahoma</option><option>Vazirmatn</option><option>Arial</option>`;
+    updatePreview();
+  }
+}
+
+async function refreshTools() {
+  try {
+    const [tools, caps] = await Promise.all([
+      invoke<ToolStatus>("check_tools"),
+      invoke<PersianRenderingCapabilities>("check_persian_capabilities")
+    ]);
+    persianCaps = caps;
+
+    const status = $("#engine-status");
+    const isConfirmed = caps.persianRenderingStatus === "confirmed" && tools.ffprobeAvailable;
+    const isUnsupported = caps.persianRenderingStatus === "unsupported" || !tools.ffprobeAvailable;
+    const ledClass = isConfirmed ? "online" : isUnsupported ? "offline" : "";
+    const statusLabel = isConfirmed
+      ? "موتور فارسی تأیید شد"
+      : isUnsupported
+        ? "موتور فارسی ناقص"
+        : "موتور آماده (نیاز به بررسی)";
+    status.innerHTML = `<span class="status-led ${ledClass}"></span>${statusLabel}`;
+
+    const banner = $("#persian-capability-banner");
+    if (caps.persianRenderingStatus === "unsupported") {
+      banner.className = "info-banner error";
+      banner.textContent = `${caps.summaryFa} ${caps.warningsFa.join(" ")}`;
+    } else if (caps.persianRenderingStatus === "unconfirmed") {
+      banner.className = "info-banner warn";
+      banner.textContent = `${caps.summaryFa} ${caps.warningsFa.join(" ")}`;
+    } else {
+      banner.className = "info-banner hidden";
+    }
+
+    const styleNote = $("#persian-style-note");
+    styleNote.innerHTML =
+      caps.persianRenderingStatus === "confirmed"
+        ? `<span>✓</span> ${escapeHtml(caps.summaryFa)}`
+        : `<span>⚠</span> ${escapeHtml(caps.summaryFa)}`;
+
+    const boolBadge = (val: boolean | null, yesText: string, noText: string, unknownText = "تأیید نشد") => {
+      if (val === true) return `<strong class="ok">${escapeHtml(yesText)}</strong>`;
+      if (val === false) return `<strong class="bad">${escapeHtml(noText)}</strong>`;
+      return `<strong class="warn">${escapeHtml(unknownText)}</strong>`;
+    };
+
+    $("#tool-details").innerHTML = `
+      <div class="tool-line"><span>FFmpeg</span><strong class="${caps.ffmpegAvailable ? "ok" : "bad"}">${caps.ffmpegVersion ? escapeHtml(caps.ffmpegVersion) : "پیدا نشد"}</strong></div>
+      <div class="tool-line"><span>FFprobe</span><strong class="${caps.ffprobeAvailable ? "ok" : "bad"}">${caps.ffprobeVersion ? escapeHtml(caps.ffprobeVersion) : "پیدا نشد"}</strong></div>
+      <div class="tool-line"><span>فیلتر subtitles</span>${boolBadge(caps.subtitlesFilterAvailable, "موجود", "موجود نیست")}</div>
+      <div class="tool-line"><span>libass</span>${boolBadge(caps.libassAvailable, caps.libassVersion ? `فعال (${caps.libassVersion})` : "فعال", "غیرفعال")}</div>
+      <div class="tool-line"><span>HarfBuzz (اتصال حروف فارسی)</span>${boolBadge(caps.harfbuzzAvailable, caps.harfbuzzVersion || "فعال", "غیرفعال")}</div>
+      <div class="tool-line"><span>FriBidi (جهت راست‌به‌چپ)</span>${boolBadge(caps.fribidiAvailable, caps.fribidiVersion || "فعال", "غیرفعال")}</div>
+      <div class="tool-line"><span>موتور فونت (Font Provider)</span><strong class="${caps.fontProvider ? "ok" : "warn"}">${escapeHtml(caps.fontProvider || (caps.fontconfigInFfmpegBuild ? "fontconfig (build)" : "نامشخص"))}</strong></div>
+      <div class="tool-line"><span>وضعیت رندر فارسی</span><strong class="${isConfirmed ? "ok" : isUnsupported ? "bad" : "warn"}">${escapeHtml(caps.summaryFa)}</strong></div>
+      ${caps.warningsFa.length ? `<div class="warning-box">${caps.warningsFa.map(escapeHtml).join("<br>")}</div>` : ""}
+    `;
+    refreshReadyState();
+    if (isUnsupported) toast(caps.summaryFa, true);
+  } catch (error) {
+    toast(`بررسی موتور ناموفق بود: ${String(error)}`, true);
+  }
+}
+
+$("#choose-video").addEventListener("click", () => void selectVideo());
+$("#choose-subtitle").addEventListener("click", () => void selectExternalSubtitle());
+$("#remove-video").addEventListener("click", () => {
+  media = null;
+  externalSubtitle = null;
+  externalSubtitleInfo = null;
+  selectedSubtitleIndex = null;
+  selectedAudioIndices.clear();
+  $("#subtitle-meta-card").classList.add("hidden");
+  $("#subtitle-warning").classList.add("hidden");
+  refreshMediaCard();
+  renderSubtitleOptions();
+  renderAudioOptions();
+  updateStyleModeHint();
+  refreshReadyState();
+  void refreshSizeEstimate();
+});
+$("#clear-external").addEventListener("click", () => {
+  externalSubtitle = null;
+  externalSubtitleInfo = null;
+  $("#external-label").textContent = "فایل SRT، ASS، SSA یا VTT را اضافه کن.";
+  $("#subtitle-meta-card").classList.add("hidden");
+  $("#subtitle-warning").classList.add("hidden");
+  $("#clear-external").classList.add("hidden");
+  renderSubtitleOptions();
+  updateStyleModeHint();
+  refreshReadyState();
+});
+
+$("#preserve-ass-style").addEventListener("change", () => {
+  updateStyleModeHint();
+  renderExternalSubtitleMeta();
+});
+
+document.querySelectorAll<HTMLButtonElement>("[data-container]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    selectedContainer = btn.dataset.container as OutputContainer;
+    document.querySelectorAll<HTMLButtonElement>("[data-container]").forEach((item) => {
+      const isActive = item.dataset.container === selectedContainer;
+      item.classList.toggle("selected", isActive);
+      const check = item.querySelector(".profile-check")!;
+      check.textContent = isActive ? "✓" : "○";
+      check.classList.toggle("muted", !isActive);
+      const badge = item.querySelector("b")!;
+      badge.textContent = isActive ? "ACTIVE" : item.dataset.container!.toUpperCase();
+    });
+    void refreshSizeEstimate();
+  });
+});
+
+$("#output-profile").addEventListener("change", () => {
+  selectedProfile = ($("#output-profile") as HTMLSelectElement).value as OutputProfile;
+  $("#profile-desc").textContent = PROFILE_DESCRIPTIONS[selectedProfile];
+  $("#custom-output-grid").classList.toggle("hidden", selectedProfile !== "custom");
+  void refreshSizeEstimate();
+});
+
+$("#crf-slider").addEventListener("input", () => {
+  $("#crf-value").textContent = ($("#crf-slider") as HTMLInputElement).value;
+  void refreshSizeEstimate();
+});
+["#preset-select", "#audio-mode", "#stereo-downmix"].forEach((sel) =>
+  $(sel).addEventListener("change", () => void refreshSizeEstimate())
+);
+
+$("#convert-button").addEventListener("click", () => void beginConversion());
+$("#cancel-button").addEventListener("click", async () => {
+  try {
+    await invoke("cancel_conversion");
+    toast("درخواست لغو ارسال شد.");
+  } catch (error) {
+    toast(String(error), true);
+  }
+});
+$("#recheck-tools").addEventListener("click", () => {
+  void refreshTools();
+  void refreshFonts();
+});
+["#font-size", "#outline", "#margin", "#font-name"].forEach((selector) =>
+  $(selector).addEventListener("input", updatePreview)
+);
+
+$(".nav-list")
+  .querySelectorAll<HTMLButtonElement>(".nav-item")
+  .forEach((button) => {
+    button.addEventListener("click", () => {
+      document.querySelectorAll(".nav-item").forEach((item) => item.classList.remove("active"));
+      button.classList.add("active");
+      const view = button.dataset.view;
+      $("#convert-view").classList.toggle("hidden", view !== "convert");
+      $("#queue-view").classList.toggle("hidden", view !== "queue");
+      $("#settings-view").classList.toggle("hidden", view !== "settings");
+    });
+  });
+
+void listen<Progress>("conversion-progress", (event) => {
+  const progress = event.payload;
+  const bar = $("#progress-bar");
+  if (progress.indeterminate) {
+    bar.classList.add("indeterminate");
+    bar.setAttribute("style", "width: 35%");
+    $("#progress-percent").textContent = prettyDuration(progress.outTimeSeconds, true);
+    $("#progress-state").textContent = "در حال تبدیل (مدت نامشخص)…";
+  } else {
+    bar.classList.remove("indeterminate");
+    $("#progress-percent").textContent = `${Math.round(progress.percent)}%`;
+    bar.setAttribute("style", `width: ${progress.percent}%`);
+    $("#progress-state").textContent =
+      progress.state === "finishing"
+        ? "در حال نهایی‌سازی فایل…"
+        : progress.state === "completed"
+          ? "تبدیل کامل شد"
+          : "در حال تبدیل ویدئو…";
+  }
+  $("#progress-speed").textContent = `سرعت پردازش: ${progress.speed}`;
+});
+
+void listen<{ state: string; outputPath: string }>("conversion-finished", (event) => {
+  const bar = $("#progress-bar");
+  bar.classList.remove("indeterminate");
+  if (event.payload.state === "completed") {
+    $("#progress-state").textContent = "تبدیل کامل شد";
+    $("#progress-percent").textContent = "100%";
+    bar.setAttribute("style", "width: 100%");
+  } else {
+    $("#progress-state").textContent = "تبدیل لغو شد";
+  }
+});
+
+void refreshFonts();
+void refreshTools();
+updateStyleModeHint();
+refreshReadyState();
