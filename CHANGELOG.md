@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Hardware H.264 encoding (NVENC / Quick Sync / AMF) with runtime probe and automatic libx264 fallback, plus an encoder-mode setting (Auto / GPU / CPU). TV Compatible and High Quality profiles stay on CPU for compatibility/quality. Note: the Lite edition's minimal FFmpeg has no GPU encoders, so it keeps using libx264.
+- Approximate remaining-time (ETA) display during conversion, smoothed to avoid jumping values.
+
+### Changed
+- Faster default encoding presets at the same CRF quality target: Standard now uses x264 `veryfast` (was `medium`), TV Compatible uses `faster` (was `medium`), and the Custom preset default is `veryfast`.
+
+### Fixed
+- Processing speed (e.g. `1.25x`) and encoder name now render as LTR-isolated units inside the Persian RTL progress line instead of being reordered by the BiDi algorithm.
+
 ## v1.0.0 — 2026-12-25
 
 First public release. 🦆

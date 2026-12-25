@@ -120,6 +120,7 @@ type SizeEstimate = {
 type OutputContainer = "mp4" | "mkv";
 type OutputProfile = "standard" | "tvCompatible" | "highQuality" | "custom";
 type AudioMode = "auto" | "copy" | "aac";
+type EncoderMode = "auto" | "hardware" | "software";
 type VideoPreset =
   | "ultrafast"
   | "superfast"
@@ -136,6 +137,7 @@ type Progress = {
   indeterminate: boolean;
   outTimeSeconds: number;
   speed: string;
+  encoder?: string;
   state: string;
 };
 
@@ -144,10 +146,10 @@ type SubtitleSource =
   | { kind: "external"; subtitlePath: string };
 
 const PROFILE_DESCRIPTIONS: Record<OutputProfile, string> = {
-  standard: "تعادل بهینه بین کیفیت، حجم و سرعت (H.264 · CRF 20 · Medium · yuv420p).",
+  standard: "تعادل بهینه بین کیفیت، حجم و سرعت (H.264 · CRF 20 · Veryfast · yuv420p).",
   tvCompatible:
     "پروفایل محافظه‌کارانه (H.264 Main + سطح تطبیقی بر اساس رزولوشن/نرخ فریم + صدای استریو AAC-LC) مناسب تلویزیون‌های قدیمی.",
-  highQuality: "کیفیت بالاتر و حفظ جزئیات بیشتر (H.264 · CRF 17 · Slow · حفظ حداکثری کیفیت صدا).",
+  highQuality: "کیفیت بالاتر و حفظ جزئیات بیشتر (H.264 · CRF 17 · Slow · انکود نرم‌افزاری · حفظ حداکثری کیفیت صدا).",
   custom: "کنترل کامل CRF، Preset، کانتینر خروجی و نحوه پردازش ترک‌های صوتی."
 };
 
@@ -164,6 +166,9 @@ let selectedProfile: OutputProfile = "standard";
 let persianCaps: PersianRenderingCapabilities | null = null;
 let discoveredFonts: FontDiscoveryResult | null = null;
 let busy = false;
+let conversionStartedAt: number | null = null;
+let conversionDurationSeconds = 0;
+let smoothedEtaSeconds: number | null = null;
 let toastTimer: number | null = null;
 let estimateTimer: number | null = null;
 
@@ -277,6 +282,16 @@ app.innerHTML = `
                 <div class="profile-desc" id="profile-desc">${PROFILE_DESCRIPTIONS.standard}</div>
               </div>
 
+              <div class="profile-selector">
+                <label class="field-label" for="encoder-mode">موتور انکود</label>
+                <select id="encoder-mode" class="select-control">
+                  <option value="auto" selected>خودکار — GPU در صورت وجود (NVENC / Quick Sync / AMF)، وگرنه CPU</option>
+                  <option value="hardware">GPU — ترجیح کارت گرافیک (در صورت نبودن، CPU)</option>
+                  <option value="software">CPU — فقط libx264 (سازگارترین حالت)</option>
+                </select>
+                <div class="profile-desc">در پروفایل‌های TV Compatible و High Quality برای حفظ سازگاری و کیفیت، همیشه از CPU استفاده می‌شود. نسخه Lite فقط انکودر نرم‌افزاری دارد.</div>
+              </div>
+
               <div class="custom-output-grid hidden" id="custom-output-grid">
                 <div>
                   <div class="range-heading"><label class="field-label" for="crf-slider">کیفیت (CRF)</label><output id="crf-value">20</output></div>
@@ -286,10 +301,10 @@ app.innerHTML = `
                 <div>
                   <label class="field-label" for="preset-select">سرعت/فشرده‌سازی (Preset)</label>
                   <select id="preset-select" class="select-control">
-                    <option value="veryfast">veryfast (سریع‌تر)</option>
+                    <option value="veryfast" selected>veryfast (پیشنهادی — سریع)</option>
                     <option value="faster">faster</option>
                     <option value="fast">fast</option>
-                    <option value="medium" selected>medium (پیشنهادی)</option>
+                    <option value="medium">medium (فشرده‌سازی بهتر، کندتر)</option>
                     <option value="slow">slow (فشرده‌سازی بهتر)</option>
                     <option value="slower">slower</option>
                   </select>
@@ -336,7 +351,7 @@ app.innerHTML = `
             </section>
             <section class="panel run-panel">
               <div class="run-head"><div><h2 class="run-title-hidden">آماده‌سازی خروجی</h2></div><div class="run-icon">↗</div></div>
-              <div class="progress-wrap hidden" id="progress-wrap"><div class="progress-meta"><span id="progress-state">در حال تبدیل…</span><strong id="progress-percent">0%</strong></div><div class="progress-track"><div id="progress-bar"></div></div><div class="progress-speed" id="progress-speed">سرعت: —</div></div>
+              <div class="progress-wrap hidden" id="progress-wrap"><div class="progress-meta"><span id="progress-state">در حال تبدیل…</span><strong id="progress-percent">0%</strong></div><div class="progress-track"><div id="progress-bar"></div></div><div class="progress-speed" id="progress-speed">سرعت پردازش: <bdi class="ltr-value" dir="ltr">—</bdi></div></div>
               <button class="button button-primary" id="convert-button" disabled><span class="button-play">▶</span> شروع تبدیل <span class="button-arrow">←</span></button>
               <button class="button button-cancel hidden" id="cancel-button">لغو تبدیل</button>
               <div class="run-hint" id="run-hint">برای شروع، فایل ویدئو و زیرنویس را انتخاب کن.</div>
@@ -403,6 +418,62 @@ const prettyBytes = (bytes: number | null) => {
   }
   return `${value.toFixed(unit > 1 ? 1 : 0)} ${units[unit]}`;
 };
+const faNumber = (value: number) => value.toLocaleString("fa-IR");
+
+// Approximate remaining time, smoothed with an exponential moving average so
+// the displayed value does not jump around with every progress event.
+// Returns null while there is not enough signal yet (first seconds, unknown
+// duration, or no measurable progress).
+function estimateRemainingSeconds(progress: Progress): number | null {
+  if (progress.indeterminate || conversionStartedAt === null) return null;
+  const duration = conversionDurationSeconds;
+  const done = progress.outTimeSeconds;
+  if (!(duration > 0) || !(done > 0) || done >= duration) return null;
+  const elapsed = (performance.now() - conversionStartedAt) / 1000;
+  if (elapsed < 4 || done < 2) return null;
+  const rate = done / elapsed; // media-seconds processed per wall-second
+  if (!(rate > 0) || !Number.isFinite(rate)) return null;
+  const raw = (duration - done) / rate;
+  smoothedEtaSeconds =
+    smoothedEtaSeconds === null ? raw : smoothedEtaSeconds * 0.75 + raw * 0.25;
+  return smoothedEtaSeconds;
+}
+
+function formatEtaFa(seconds: number): string {
+  // Round to a sensible granularity: exact seconds would imply false precision.
+  const rounded =
+    seconds < 60 ? Math.max(5, Math.round(seconds / 5) * 5) : Math.round(seconds / 30) * 30;
+  if (rounded < 60) return `حدود ${faNumber(rounded)} ثانیه مانده`;
+  const totalMinutes = Math.round(rounded / 60);
+  if (totalMinutes < 60) return `حدود ${faNumber(totalMinutes)} دقیقه مانده`;
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return minutes
+    ? `حدود ${faNumber(hours)} ساعت و ${faNumber(minutes)} دقیقه مانده`
+    : `حدود ${faNumber(hours)} ساعت مانده`;
+}
+
+// Renders "سرعت پردازش: 1.25x · موتور: NVENC (GPU) · حدود ۳ دقیقه مانده".
+// Latin/digit runs are wrapped in <bdi dir="ltr"> so the "x" and numbers keep
+// their own left-to-right order inside the Persian RTL line instead of being
+// reordered by the BiDi algorithm.
+function renderProgressDetails(progress: Progress) {
+  const speed = progress.speed && progress.speed !== "—" ? progress.speed : "—";
+  const parts = [
+    `سرعت پردازش: <bdi class="ltr-value" dir="ltr">${escapeHtml(speed)}</bdi>`
+  ];
+  if (progress.encoder) {
+    parts.push(`موتور: <bdi class="ltr-value" dir="ltr">${escapeHtml(progress.encoder)}</bdi>`);
+  }
+  if (progress.state === "finishing" || progress.state === "completed") {
+    parts.push("در حال اتمام…");
+  } else {
+    const eta = estimateRemainingSeconds(progress);
+    parts.push(eta === null ? "زمان باقی‌مانده: در حال محاسبه…" : formatEtaFa(eta));
+  }
+  $("#progress-speed").innerHTML = parts.join(" · ");
+}
+
 const baseName = (path: string) => path.split(/[\\/]/).pop() || "video";
 const fileExtension = (path: string) => {
   const name = baseName(path);
@@ -415,7 +486,8 @@ function getCurrentOutputSettings() {
     container: selectedContainer,
     profile: selectedProfile,
     crf: Number(($("#crf-slider") as HTMLInputElement).value),
-    preset: ($("#preset-select") as HTMLSelectElement).value as VideoPreset
+    preset: ($("#preset-select") as HTMLSelectElement).value as VideoPreset,
+    encoderMode: ($("#encoder-mode") as HTMLSelectElement).value as EncoderMode
   };
 }
 
@@ -766,6 +838,9 @@ async function beginConversion() {
   if (!destination) return;
 
   busy = true;
+  conversionStartedAt = performance.now();
+  conversionDurationSeconds = media.durationKnown ? media.durationSeconds : 0;
+  smoothedEtaSeconds = null;
   refreshReadyState();
   $("#progress-wrap").classList.remove("hidden");
   $("#cancel-button").classList.remove("hidden");
@@ -775,6 +850,8 @@ async function beginConversion() {
   const bar = $("#progress-bar");
   bar.classList.remove("indeterminate");
   bar.style.width = "0%";
+  $("#progress-speed").innerHTML =
+    'سرعت پردازش: <bdi class="ltr-value" dir="ltr">—</bdi> · زمان باقی‌مانده: در حال محاسبه…';
 
   try {
     await invoke("start_conversion", {
@@ -801,6 +878,8 @@ async function beginConversion() {
     toast(String(error), true);
   } finally {
     busy = false;
+    conversionStartedAt = null;
+    smoothedEtaSeconds = null;
     $("#cancel-button").classList.add("hidden");
     $("#convert-button").classList.remove("busy-button");
     refreshReadyState();
@@ -1182,7 +1261,7 @@ void listen<Progress>("conversion-progress", (event) => {
           ? "تبدیل کامل شد"
           : "در حال تبدیل ویدئو…";
   }
-  $("#progress-speed").textContent = `سرعت پردازش: ${progress.speed}`;
+  renderProgressDetails(progress);
 });
 
 void listen<{ state: string; outputPath: string }>("conversion-finished", (event) => {
@@ -1196,6 +1275,9 @@ void listen<{ state: string; outputPath: string }>("conversion-finished", (event
     $("#progress-state").textContent = "تبدیل با خطا متوقف شد";
   } else {
     $("#progress-state").textContent = "تبدیل لغو شد";
+  }
+  if (event.payload.state !== "completed") {
+    $("#progress-speed").textContent = "سرعت پردازش: —";
   }
 });
 

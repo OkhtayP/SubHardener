@@ -11,10 +11,11 @@
   - `subtitle_encoding.rs`: Encoding detection (UTF-8, UTF-8 BOM, UTF-16 LE/BE, Windows-1256), non-destructive temporary UTF-8 staging (`StagedSubtitle` RAII guard), automatic RTL BiDi paragraph wrapping (`U+202B`/`U+202C`) for Persian SRT/VTT working copies, and ASS/SSA metadata inspection without altering ASS dialogue or override tags.
   - `capabilities.rs`: Real FFmpeg/FFprobe/libass/HarfBuzz/FriBidi/font-provider capability inspection (combining `-version`, `-filters`, and a 1-frame verbose `libass` runtime probe) with Persian diagnostics.
   - `fonts.rs`: Read-only Windows & Linux Persian font discovery and portable `fonts/` directory detection.
-  - `profiles.rs`: Four output profiles (`Standard`, `TvCompatible`, `HighQuality`, `Custom`), adaptive H.264 Annex A level calculation, MP4/MKV container-codec validation, multi-audio mapping/downmix, and output size estimation.
+  - `profiles.rs`: Four output profiles (`Standard` = CRF 20/veryfast, `TvCompatible` = CRF 21/faster, `HighQuality`, `Custom`), per-encoder argument construction (libx264/NVENC/QSV/AMF with conservative quality mapping), adaptive H.264 Annex A level calculation, MP4/MKV container-codec validation, multi-audio mapping/downmix, and output size estimation.
   - `errors.rs`: Structured FFmpeg error classification and private-path sanitization.
   - `media.rs`: FFprobe JSON analysis (including rotation, SAR/DAR, stream-level duration fallback) and bitmap subtitle detection (PGS/VobSub/IDX/SUB/SUP).
-  - `engine.rs`: Async FFmpeg execution, real-time progress (determinate & indeterminate), cancellation, and exit cleanup.
+  - `encoder.rs`: Runtime hardware-encoder selection (NVENC/QSV/AMF). Candidates listed by `ffmpeg -encoders` are verified with a real 2-frame probe encode at the source resolution/profile and cached; any failure falls back to libx264. TV Compatible / High Quality profiles and >4K sources stay on CPU. The Lite FFmpeg build has no GPU encoders, so Lite always uses libx264.
+  - `engine.rs`: Async FFmpeg execution, real-time progress (determinate & indeterminate, throttled, with the encoder actually in use), cancellation, and exit cleanup.
   - `commands.rs`: Tauri IPC command handlers.
 
 ## IPC commands
@@ -32,7 +33,7 @@
 
 Events:
 
-- `conversion-progress`: percentage, indeterminate flag, out time, speed, and state.
+- `conversion-progress`: percentage, indeterminate flag, out time, speed, encoder label, and state. The frontend derives a smoothed ETA from out time vs. media duration.
 - `conversion-finished`: output path and terminal state (`completed` / `cancelled`).
 
 ## Persian shaping, RTL BiDi, and ASS/SSA preservation
