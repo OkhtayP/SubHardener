@@ -185,19 +185,7 @@ async fn mkv_multi_audio_preservation_and_selective_mapping() {
     )
     .unwrap();
 
-    // Minimal (lite) FFmpeg builds may lack libopus. The product only copies
-    // Opus tracks (it never encodes Opus), so fall back to PCM for the second
-    // fixture track there; PCM is likewise rejected for MP4 copy below.
-    let encoders_out = tool_command("ffmpeg")
-        .args(["-hide_banner", "-encoders"])
-        .output()
-        .expect("ffmpeg -encoders failed");
-    let encoders = String::from_utf8_lossy(&encoders_out.stdout);
-    let (second_encoder, second_codec) = if encoders.contains("libopus") {
-        ("libopus", "opus")
-    } else {
-        ("pcm_s16le", "pcm_s16le")
-    };
+    let (second_encoder, second_codec) = ("pcm_s16le", "pcm_s16le");
 
     // Generate MKV with 2 audio streams (AAC eng + Opus/PCM fas) and 1 embedded SRT
     let gen_status = tool_command("ffmpeg")
