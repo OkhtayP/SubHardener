@@ -227,7 +227,7 @@ async fn mkv_multi_audio_preservation_and_selective_mapping() {
             "-metadata:s:a:0",
             "title=English",
             "-c:a:1",
-            "libopus",
+            "aac",
             "-metadata:s:a:1",
             "language=fas",
             "-metadata:s:a:1",
@@ -243,7 +243,7 @@ async fn mkv_multi_audio_preservation_and_selective_mapping() {
     let probed = probe_media_path(&input).unwrap();
     assert_eq!(probed.audio_streams.len(), 2);
     assert_eq!(probed.audio_streams[0].codec, "aac");
-    assert_eq!(probed.audio_streams[1].codec, "opus");
+    assert_eq!(probed.audio_streams[1].codec, "aac");
     assert_eq!(probed.subtitle_streams.len(), 1);
     assert!(probed.subtitle_streams[0].supported);
 
