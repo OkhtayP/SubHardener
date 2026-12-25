@@ -156,15 +156,15 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release
-          for f in dist/lite/*.exe; do
+          for f in $(find dist/lite -name '*.exe'); do
             base=$(basename "$f" .exe)
             cp "$f" "release/${base}-lite.exe"
           done
-          for f in dist/full/*.exe; do
+          for f in $(find dist/full -name '*.exe'); do
             base=$(basename "$f" .exe)
             cp "$f" "release/${base}-full.exe"
           done
-          for f in dist/full/*.msi; do
+          for f in $(find dist/full -name '*.msi'); do
             base=$(basename "$f" .msi)
             cp "$f" "release/${base}-full.msi"
           done
