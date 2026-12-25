@@ -19,7 +19,7 @@ jobs:
           workspaces: src-tauri
       - name: Install FFmpeg
         run: |
-          choco install ffmpeg --no-progress
+          choco install ffmpeg-full --no-progress
           echo "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Verify FFmpeg and FFprobe
         run: |
@@ -35,7 +35,7 @@ jobs:
           # installer must ship the real binaries from the package folder,
           # otherwise the bundled copy would point at a path that only
           # exists on the build machine.
-          $pkgRoot = 'C:\ProgramData\chocolatey\lib\ffmpeg'
+          $pkgRoot = 'C:\ProgramData\chocolatey\lib\ffmpeg-full'
           $ffmpeg = Get-ChildItem $pkgRoot -Recurse -Filter ffmpeg.exe |
             Sort-Object Length -Descending | Select-Object -First 1
           if (-not $ffmpeg) { throw "Real ffmpeg.exe not found under $pkgRoot" }
