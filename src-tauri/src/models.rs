@@ -249,6 +249,12 @@ pub struct SubtitleStyle {
     /// Optional custom/portable fonts directory passed to libass `fontsdir`.
     #[serde(default)]
     pub fonts_dir: Option<String>,
+    /// Subtitle text color as strict #RRGGBB hex.
+    #[serde(default)]
+    pub text_color: Option<String>,
+    /// Background box color as strict #RRGGBB hex; None = no box (BorderStyle 1).
+    #[serde(default)]
+    pub background_color: Option<String>,
 }
 
 impl Default for SubtitleStyle {
@@ -262,6 +268,8 @@ impl Default for SubtitleStyle {
             alignment: None,
             shadow: None,
             fonts_dir: None,
+            text_color: None,
+            background_color: None,
         }
     }
 }

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import "./style.css";
@@ -319,6 +319,12 @@ app.innerHTML = `
               <input id="outline" type="range" min="0" max="6" value="2" />
               <div class="range-heading"><label class="field-label" for="margin">فاصله از پایین</label><output id="margin-value">32 px</output></div>
               <input id="margin" type="range" min="0" max="100" value="32" />
+              <div class="color-row">
+                <label class="color-field"><span>رنگ نوشته</span><input type="color" id="text-color" value="#ffffff" /></label>
+                <label class="color-field"><span>رنگ پس‌زمینه</span><input type="color" id="bg-color" value="#000000" /></label>
+                <label class="checkbox-row bg-toggle"><input type="checkbox" id="bg-enabled" /><span>پس‌زمینه</span></label>
+                <button type="button" class="button button-outline fs-open" id="open-fullscreen-preview">⛶ پیش‌نمایش تمام‌صفحه</button>
+              </div>
               <div class="style-note" id="persian-style-note"><span>✳</span> در حال بررسی پشتیبانی HarfBuzz و FriBidi برای رندر فارسی…</div>
             </section>
             <section class="panel run-panel">
@@ -336,6 +342,20 @@ app.innerHTML = `
       <section class="page-content secondary-view hidden" id="queue-view"><div class="page-heading"><div><div class="eyebrow">PROCESS MANAGER / 02</div><h1>صف <em>پردازش</em></h1><p>مدیریت تبدیل‌های جاری و بعدی.</p></div></div><div class="panel coming-soon"><span class="coming-mark">≡</span><h2>صف پردازش</h2><p>نسخه فعلی یک تبدیل را در هر لحظه اجرا می‌کند. در نسخه فعلی یک تبدیل در هر لحظه اجرا می‌شود.</p></div></section>
       <section class="page-content secondary-view hidden" id="settings-view"><div class="page-heading"><div><div class="eyebrow">APPLICATION / 03</div><h1>تنظیمات <em>برنامه</em></h1><p>وضعیت موتورهای موردنیاز، پشتیبانی فارسی (libass / HarfBuzz / FriBidi) و فونت‌ها.</p></div></div><div class="panel tool-panel"><h2>موتورهای پردازش و پشتیبانی فارسی</h2><div id="tool-details" class="tool-details">در حال بررسی…</div><button class="button button-outline" id="recheck-tools">بررسی دوباره</button></div></section>
       <div class="toast" id="toast" role="status" aria-live="polite"></div>
+      <div class="fs-preview hidden" id="fs-preview" role="dialog" aria-label="پیش‌نمایش تمام‌صفحه زیرنویس">
+        <video id="fs-video" class="fs-video" controls loop playsinline></video>
+        <div class="fs-placeholder" id="fs-placeholder">ویدیویی انتخاب نشده است؛ این پیش‌نمایش روی پس‌زمینه نمونه است.</div>
+        <div class="fs-subtitle" id="fs-subtitle">سلام، این یک نمونه زیرنویس فارسی است</div>
+        <div class="fs-controls">
+          <label>اندازه <input type="range" id="fs-font-size" min="16" max="48" value="28" /></label>
+          <label>فاصله از پایین <input type="range" id="fs-margin" min="0" max="100" value="32" /></label>
+          <label>حاشیه <input type="range" id="fs-outline" min="0" max="6" value="2" /></label>
+          <label>رنگ نوشته <input type="color" id="fs-text-color" value="#ffffff" /></label>
+          <label>پس‌زمینه <input type="color" id="fs-bg-color" value="#000000" /></label>
+          <label class="checkbox-row"><input type="checkbox" id="fs-bg-enabled" /><span>فعال</span></label>
+          <button type="button" class="button button-outline" id="close-fullscreen-preview">بستن ✕</button>
+        </div>
+      </div>
     </main>
   </div>
 `;
@@ -714,6 +734,8 @@ async function beginConversion() {
           outline: Number(($("#outline") as HTMLInputElement).value),
           bottomMargin: Number(($("#margin") as HTMLInputElement).value),
           preserveAssStyle: ($("#preserve-ass-style") as HTMLInputElement).checked,
+          textColor: ($("#text-color") as HTMLInputElement).value,
+          backgroundColor: ($("#bg-enabled") as HTMLInputElement).checked ? ($("#bg-color") as HTMLInputElement).value : null,
           fontsDir: discoveredFonts?.bundledFontsDir ?? null
         },
         outputSettings: getCurrentOutputSettings(),
@@ -744,6 +766,52 @@ function updatePreview() {
   preview.style.fontSize = `${Math.max(14, size * 0.55)}px`;
   preview.style.textShadow = `0 2px ${Math.max(1, outline)}px #000, 1px 1px #000, -1px -1px #000`;
   preview.style.bottom = `${Math.max(8, margin / 4)}px`;
+  const textColor = ($("#text-color") as HTMLInputElement).value;
+  const bgEnabled = ($("#bg-enabled") as HTMLInputElement).checked;
+  const bgColor = ($("#bg-color") as HTMLInputElement).value;
+  preview.style.color = textColor;
+  preview.style.background = bgEnabled ? bgColor : "transparent";
+  preview.style.padding = bgEnabled ? "2px 10px" : "0";
+  preview.style.borderRadius = bgEnabled ? "6px" : "0";
+  // sync fullscreen controls + overlay
+  const setVal = (sel: string, v: string) => { const el = $(sel) as HTMLInputElement; if (el.value !== v) el.value = v; };
+  setVal("#fs-font-size", String(size)); setVal("#fs-margin", String(margin));
+  setVal("#fs-outline", String(outline)); setVal("#fs-text-color", textColor); setVal("#fs-bg-color", bgColor);
+  ($("#fs-bg-enabled") as HTMLInputElement).checked = bgEnabled;
+  const fs = $("#fs-subtitle");
+  fs.style.fontFamily = `"${font}", "Tahoma", sans-serif`;
+  fs.style.fontSize = `${size * 1.6}px`;
+  fs.style.bottom = `${margin * 1.6}px`;
+  fs.style.color = textColor;
+  fs.style.background = bgEnabled ? bgColor : "transparent";
+  fs.style.padding = bgEnabled ? "4px 18px" : "0";
+  fs.style.borderRadius = bgEnabled ? "8px" : "0";
+  fs.style.textShadow = bgEnabled ? "none" : `0 2px ${Math.max(1, outline * 2)}px #000, 1px 1px #000, -1px -1px #000`;
+}
+
+function openFullscreenPreview() {
+  const modal = $("#fs-preview");
+  const video = $("#fs-video") as HTMLVideoElement;
+  modal.classList.remove("hidden");
+  if (media?.path) {
+    try { video.src = convertFileSrc(media.path); } catch { video.removeAttribute("src"); }
+    $("#fs-placeholder").classList.add("hidden");
+    video.classList.remove("hidden");
+    void video.play().catch(() => undefined);
+  } else {
+    video.removeAttribute("src");
+    video.classList.add("hidden");
+    $("#fs-placeholder").classList.remove("hidden");
+  }
+  updatePreview();
+  void modal.requestFullscreen?.().catch(() => undefined);
+}
+function closeFullscreenPreview() {
+  const modal = $("#fs-preview");
+  const video = $("#fs-video") as HTMLVideoElement;
+  video.pause();
+  modal.classList.add("hidden");
+  if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
 }
 
 async function refreshFonts() {
@@ -938,9 +1006,25 @@ $("#recheck-tools").addEventListener("click", () => {
   void refreshTools();
   void refreshFonts();
 });
-["#font-size", "#outline", "#margin", "#font-name"].forEach((selector) =>
+["#font-size", "#outline", "#margin", "#font-name", "#text-color", "#bg-color", "#bg-enabled"].forEach((selector) =>
   $(selector).addEventListener("input", updatePreview)
 );
+$("#open-fullscreen-preview").addEventListener("click", openFullscreenPreview);
+$("#close-fullscreen-preview").addEventListener("click", closeFullscreenPreview);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeFullscreenPreview(); });
+document.addEventListener("fullscreenchange", () => {
+  if (!document.fullscreenElement && !$("#fs-preview").classList.contains("hidden")) closeFullscreenPreview();
+});
+const syncFromFs = (fsSel: string, mainSel: string) => {
+  $(fsSel).addEventListener("input", () => {
+    const from = $(fsSel) as HTMLInputElement; const to = $(mainSel) as HTMLInputElement;
+    if (from.type === "checkbox") to.checked = from.checked; else to.value = from.value;
+    updatePreview();
+  });
+};
+syncFromFs("#fs-font-size", "#font-size"); syncFromFs("#fs-margin", "#margin");
+syncFromFs("#fs-outline", "#outline"); syncFromFs("#fs-text-color", "#text-color");
+syncFromFs("#fs-bg-color", "#bg-color"); syncFromFs("#fs-bg-enabled", "#bg-enabled");
 
 $(".nav-list")
   .querySelectorAll<HTMLButtonElement>(".nav-item")
