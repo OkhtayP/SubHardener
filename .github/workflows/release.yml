@@ -186,4 +186,4 @@ jobs:
 
           Both bundle FFmpeg and the Vazirmatn font; nothing else to install, fully offline.
           Installers are not code-signed yet: if SmartScreen appears, choose More info → Run anyway. Verify downloads with SHA256SUMS.txt."
-          gh release create "$tag" release/* --repo "${{ github.repository }}" --title "SubHardener $tag" --notes "$notes" --verify-tag
+          gh release create "$tag" release/* --repo "${{ github.repository }}" --title "SubHardener $tag" --notes "$notes" --verify-tag || gh release upload "$tag" release/* --repo "${{ github.repository }}" --clobber
