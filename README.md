@@ -33,7 +33,7 @@ Grab the latest installer from **[Releases](../../releases)**:
 | Edition | Size | What's inside | Who it's for |
 |---|---|---|---|
 | 🪶 **Lite** (recommended) | ~25 MB | Minimal FFmpeg: libass/HarfBuzz/FriBidi, libx264, AAC/MP3, AV1 decode | Almost everyone |
-| 🐘 **Full** | ~300 MB | Complete FFmpeg, every codec/filter, NSIS + MSI installers | Codec hoarders |
+| 🐘 **Full** | 125 MB (MSI 176 MB) | Complete FFmpeg, every codec/filter, NSIS + MSI installers | Codec hoarders |
 
 **Difference?** Lite has everything the app itself needs: Persian hardsubbing, H.264, AAC/MP3 audio and reading most videos. It lacks extra codecs like Opus/VP9 and specialist FFmpeg filters the app never uses. Full is the same app with complete FFmpeg for rare, odd files. If unsure, take Lite.
 
