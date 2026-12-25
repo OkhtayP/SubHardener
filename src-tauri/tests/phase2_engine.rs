@@ -185,7 +185,21 @@ async fn mkv_multi_audio_preservation_and_selective_mapping() {
     )
     .unwrap();
 
-    // Generate MKV with 2 audio streams (AAC eng + Opus fas) and 1 embedded SRT
+    // Minimal (lite) FFmpeg builds may lack libopus. The product only copies
+    // Opus tracks (it never encodes Opus), so fall back to PCM for the second
+    // fixture track there; PCM is likewise rejected for MP4 copy below.
+    let encoders_out = tool_command("ffmpeg")
+        .args(["-hide_banner", "-encoders"])
+        .output()
+        .expect("ffmpeg -encoders failed");
+    let encoders = String::from_utf8_lossy(&encoders_out.stdout);
+    let (second_encoder, second_codec) = if encoders.contains("libopus") {
+        ("libopus", "opus")
+    } else {
+        ("pcm_s16le", "pcm_s16le")
+    };
+
+    // Generate MKV with 2 audio streams (AAC eng + Opus/PCM fas) and 1 embedded SRT
     let gen_status = tool_command("ffmpeg")
         .args([
             "-y",
@@ -227,7 +241,7 @@ async fn mkv_multi_audio_preservation_and_selective_mapping() {
             "-metadata:s:a:0",
             "title=English",
             "-c:a:1",
-            "aac",
+            second_encoder,
             "-metadata:s:a:1",
             "language=fas",
             "-metadata:s:a:1",
@@ -243,7 +257,7 @@ async fn mkv_multi_audio_preservation_and_selective_mapping() {
     let probed = probe_media_path(&input).unwrap();
     assert_eq!(probed.audio_streams.len(), 2);
     assert_eq!(probed.audio_streams[0].codec, "aac");
-    assert_eq!(probed.audio_streams[1].codec, "aac");
+    assert_eq!(probed.audio_streams[1].codec, second_codec);
     assert_eq!(probed.subtitle_streams.len(), 1);
     assert!(probed.subtitle_streams[0].supported);
 
@@ -274,9 +288,9 @@ async fn mkv_multi_audio_preservation_and_selective_mapping() {
     assert_eq!(probed_both.video_codec.as_deref(), Some("h264"));
     assert_eq!(probed_both.audio_streams.len(), 2);
     assert_eq!(probed_both.audio_streams[0].codec, "aac");
-    assert_eq!(probed_both.audio_streams[1].codec, "opus");
+    assert_eq!(probed_both.audio_streams[1].codec, second_codec);
 
-    // Case B: Select ONLY track #1 (Persian Opus) in MKV
+    // Case B: Select ONLY track #1 (Persian) in MKV
     let req_single = ConversionRequest {
         input_path: input.to_string_lossy().to_string(),
         output_path: out_single.to_string_lossy().to_string(),
@@ -300,9 +314,9 @@ async fn mkv_multi_audio_preservation_and_selective_mapping() {
 
     let probed_single = probe_media_path(&out_single).unwrap();
     assert_eq!(probed_single.audio_streams.len(), 1);
-    assert_eq!(probed_single.audio_streams[0].codec, "opus");
+    assert_eq!(probed_single.audio_streams[0].codec, second_codec);
 
-    // Case C: Copying Opus directly into MP4 must be cleanly rejected
+    // Case C: Copying Opus/PCM directly into MP4 must be cleanly rejected
     let req_bad = ConversionRequest {
         input_path: input.to_string_lossy().to_string(),
         output_path: out_bad_mp4.to_string_lossy().to_string(),
