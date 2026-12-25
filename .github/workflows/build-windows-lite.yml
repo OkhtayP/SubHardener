@@ -17,49 +17,29 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-      - name: Install FFmpeg
-        run: |
-          choco install ffmpeg --no-progress
-          echo "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-      - name: Verify FFmpeg and FFprobe
-        run: |
-          ffmpeg -version
-          ffprobe -version
-      - name: Bundle FFmpeg into installer resources
+      - name: Bundle shared FFmpeg (lite)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $url = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-shared-8.1.zip'
+          Invoke-WebRequest $url -OutFile ffmpeg-lite.zip
+          Expand-Archive ffmpeg-lite.zip -DestinationPath ffmpeg-lite -Force
+          $bin = Get-ChildItem ffmpeg-lite -Recurse -Directory -Filter bin | Select-Object -First 1
+          if (-not $bin) { throw 'FFmpeg bin folder not found' }
           $dest = 'src-tauri/resources/ffmpeg'
           New-Item -ItemType Directory -Force -Path $dest | Out-Null
-          # Chocolatey puts small shim executables in its bin folder; the
-          # installer must ship the real binaries from the package folder,
-          # otherwise the bundled copy would point at a path that only
-          # exists on the build machine.
-          $pkgRoot = 'C:\ProgramData\chocolatey\lib\ffmpeg'
-          $ffmpeg = Get-ChildItem $pkgRoot -Recurse -Filter ffmpeg.exe |
-            Sort-Object Length -Descending | Select-Object -First 1
-          if (-not $ffmpeg) { throw "Real ffmpeg.exe not found under $pkgRoot" }
-          $ffprobe = Get-ChildItem $ffmpeg.DirectoryName -Filter ffprobe.exe |
-            Select-Object -First 1
-          if (-not $ffprobe) {
-            $ffprobe = Get-ChildItem $pkgRoot -Recurse -Filter ffprobe.exe |
-              Sort-Object Length -Descending | Select-Object -First 1
-          }
-          if (-not $ffprobe) { throw "Real ffprobe.exe not found under $pkgRoot" }
-          foreach ($tool in @($ffmpeg, $ffprobe)) {
-            if ($tool.Length -lt 5MB) { throw "$($tool.FullName) is only $($tool.Length) bytes; looks like a shim, not the real binary" }
-            Copy-Item $tool.FullName (Join-Path $dest $tool.Name) -Force
-          }
-          # Ship any DLLs the binaries sit next to, plus FFmpeg's license.
-          Get-ChildItem $ffmpeg.DirectoryName -Filter *.dll -ErrorAction SilentlyContinue |
-            ForEach-Object { Copy-Item $_.FullName $dest -Force }
-          $license = Get-ChildItem $pkgRoot -Recurse -Include LICENSE*, COPYING* -File |
-            Select-Object -First 1
+          Copy-Item (Join-Path $bin.FullName 'ffmpeg.exe') $dest -Force
+          Copy-Item (Join-Path $bin.FullName 'ffprobe.exe') $dest -Force
+          Get-ChildItem $bin.FullName -Filter *.dll | ForEach-Object { Copy-Item $_.FullName $dest -Force }
+          $license = Get-ChildItem ffmpeg-lite -Recurse -Include LICENSE*, COPYING* -File | Select-Object -First 1
           if ($license) { Copy-Item $license.FullName (Join-Path $dest 'FFMPEG-LICENSE.txt') -Force }
           Get-ChildItem $dest | Format-Table Name, Length
           & (Join-Path $dest 'ffmpeg.exe') -version | Select-Object -First 1
           $filters = (& (Join-Path $dest 'ffmpeg.exe') -hide_banner -filters) -join "`n"
           if ($filters -notmatch '\bsubtitles\b') { throw 'Bundled FFmpeg lacks the subtitles (libass) filter' }
+          $encoders = (& (Join-Path $dest 'ffmpeg.exe') -hide_banner -encoders) -join "`n"
+          if ($encoders -notmatch '\blibx264\b') { throw 'Bundled FFmpeg lacks libx264' }
+          (Resolve-Path $dest).Path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - run: npm ci
       - run: npm run build
       - run: cargo test --locked
