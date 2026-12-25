@@ -58,7 +58,7 @@ jobs:
           if ($license) { Copy-Item $license.FullName (Join-Path $dest 'FFMPEG-LICENSE.txt') -Force }
           Get-ChildItem $dest | Format-Table Name, Length
           & (Join-Path $dest 'ffmpeg.exe') -version | Select-Object -First 1
-          $filters = & (Join-Path $dest 'ffmpeg.exe') -hide_banner -filters
+          $filters = (& (Join-Path $dest 'ffmpeg.exe') -hide_banner -filters) -join "`n"
           if ($filters -notmatch '\bsubtitles\b') { throw 'Bundled FFmpeg lacks the subtitles (libass) filter' }
       - run: npm ci
       - run: npm run build
