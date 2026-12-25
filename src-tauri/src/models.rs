@@ -21,6 +21,7 @@ pub struct MediaInfo {
     pub size_bytes: Option<u64>,
     pub bit_rate: Option<u64>,
     pub video_codec: Option<String>,
+    pub video_global_index: Option<u32>,
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub fps: Option<f64>,

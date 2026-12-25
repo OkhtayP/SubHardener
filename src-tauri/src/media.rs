@@ -49,22 +49,22 @@ pub fn resolve_executable_path(program: &str) -> Option<PathBuf> {
     // over whatever happens to be on PATH. Tauri places bundle resources
     // next to the executable on Windows, either directly or under a
     // resources/ subfolder depending on the installer, so check both.
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            let file_name = if cfg!(windows) && direct.extension().is_none() {
-                format!("{program}.exe")
-            } else {
-                program.to_string()
-            };
-            for candidate in [
-                exe_dir.join("resources").join("ffmpeg").join(&file_name),
-                exe_dir.join("ffmpeg").join(&file_name),
-                exe_dir.join("resources").join(&file_name),
-                exe_dir.join(&file_name),
-            ] {
-                if candidate.is_file() {
-                    return Some(candidate.canonicalize().unwrap_or(candidate));
-                }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        let file_name = if cfg!(windows) && direct.extension().is_none() {
+            format!("{program}.exe")
+        } else {
+            program.to_string()
+        };
+        for candidate in [
+            exe_dir.join("resources").join("ffmpeg").join(&file_name),
+            exe_dir.join("ffmpeg").join(&file_name),
+            exe_dir.join("resources").join(&file_name),
+            exe_dir.join(&file_name),
+        ] {
+            if candidate.is_file() {
+                return Some(candidate.canonicalize().unwrap_or(candidate));
             }
         }
     }
@@ -358,11 +358,21 @@ pub fn inspect_external_subtitle_path(path: &Path) -> Result<ExternalSubtitleChe
 
 /// Creates a tool process without flashing a console window on Windows.
 pub fn tool_command(program: &str) -> StdCommand {
-    // Resolve through the .exe-only resolver so powershell/reg/fc-list get
-    // the same batch-shim protection as ffmpeg/ffprobe.
+    // Resolve through the .exe-only resolver so bundled/PATH tools get
+    // batch-shim protection. On Windows, never fall back to a bare program
+    // name because CreateProcessW/SearchPathW searches the current working directory.
     match resolve_executable_path(program) {
         Some(path) => tool_command_path(&path),
-        None => tool_command_path(Path::new(program)),
+        None => {
+            #[cfg(windows)]
+            {
+                tool_command_path(Path::new("__subhardener_unresolved_executable__.exe"))
+            }
+            #[cfg(not(windows))]
+            {
+                tool_command_path(Path::new(program))
+            }
+        }
     }
 }
 
@@ -636,6 +646,7 @@ pub fn probe_media_path(path: &Path) -> Result<MediaInfo, String> {
         "FFprobe در PATH پیدا نشد؛ مطمئن شو FFmpeg و FFprobe نصب هستند.".to_string()
     })?;
 
+    let canonical_input = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let mut cmd = tool_command_path(&ffprobe_bin);
     cmd.args([
         "-v",
@@ -644,8 +655,9 @@ pub fn probe_media_path(path: &Path) -> Result<MediaInfo, String> {
         "-show_streams",
         "-of",
         "json",
+        "-i",
     ])
-    .arg(path);
+    .arg(&canonical_input);
 
     let output = run_command_with_limits(cmd, FFPROBE_TIMEOUT, 8 * 1024 * 1024, 512 * 1024)
         .map_err(|e| format!("اجرای FFprobe ناموفق بود: {e}"))?;
@@ -686,6 +698,7 @@ pub fn probe_media_path(path: &Path) -> Result<MediaInfo, String> {
         .to_string();
 
     let mut video_codec = None;
+    let mut video_global_index = None;
     let mut width = None;
     let mut height = None;
     let mut fps = None;
@@ -725,6 +738,7 @@ pub fn probe_media_path(path: &Path) -> Result<MediaInfo, String> {
                     continue;
                 }
                 video_codec = Some(codec);
+                video_global_index = Some(global_index);
                 width = stream["width"].as_u64().map(|v| v as u32);
                 height = stream["height"].as_u64().map(|v| v as u32);
                 fps = parse_rational_fps(stream["avg_frame_rate"].as_str())
@@ -800,6 +814,7 @@ pub fn probe_media_path(path: &Path) -> Result<MediaInfo, String> {
         size_bytes,
         bit_rate,
         video_codec,
+        video_global_index,
         width,
         height,
         fps,

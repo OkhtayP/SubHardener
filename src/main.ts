@@ -1,5 +1,6 @@
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import "./style.css";
 import logoUrl from "./assets/logo.webp";
@@ -81,6 +82,7 @@ type MediaInfo = {
   sizeBytes: number | null;
   bitRate: number | null;
   videoCodec: string | null;
+  videoGlobalIndex?: number | null;
   width: number | null;
   height: number | null;
   fps: number | null;
@@ -149,6 +151,9 @@ const PROFILE_DESCRIPTIONS: Record<OutputProfile, string> = {
   custom: "کنترل کامل CRF، Preset، کانتینر خروجی و نحوه پردازش ترک‌های صوتی."
 };
 
+const VIDEO_EXTENSIONS = new Set(["mkv", "mp4", "m4v", "mov", "avi", "webm", "ts", "mpeg", "mpg"]);
+const SUBTITLE_EXTENSIONS = new Set(["srt", "ass", "ssa", "vtt", "sub", "idx", "sup"]);
+
 let media: MediaInfo | null = null;
 let externalSubtitle: string | null = null;
 let externalSubtitleInfo: ExternalSubtitleCheck | null = null;
@@ -159,6 +164,8 @@ let selectedProfile: OutputProfile = "standard";
 let persianCaps: PersianRenderingCapabilities | null = null;
 let discoveredFonts: FontDiscoveryResult | null = null;
 let busy = false;
+let toastTimer: number | null = null;
+let estimateTimer: number | null = null;
 
 const savedTheme = (() => {
   try {
@@ -178,7 +185,7 @@ app.innerHTML = `
         <img class="brand-logo" src="${logoUrl}" alt="SubHardener" />
         <div><div class="brand-name">SubHardener</div><div class="brand-subtitle">زیرنویس فارسی، روی ویدیو</div></div>
       </div>
-      
+
       <nav class="nav-list" aria-label="ناوبری اصلی">
         <button class="nav-item active" data-view="convert"><span class="nav-icon">▦</span><span>تبدیل</span></button>
         <button class="nav-item" data-view="queue"><span class="nav-icon">Aa</span><span>صف پردازش</span></button>
@@ -304,7 +311,7 @@ app.innerHTML = `
           <aside class="settings-column">
             <section class="panel style-panel">
               <div class="panel-heading"><div class="step-number">05</div><div><h2>پیش‌نمایش زیرنویس</h2><p>فونت فارسی، حفظ استایل ASS و تنظیمات رندر</p></div><span class="panel-index">STYLE</span></div>
-              <div class="subtitle-preview"><div class="preview-top"><span></span><span class="preview-live"><i></i> زنده</span></div><div class="preview-screen"><div class="film-grain"></div><span id="preview-text">سلام، این یک نمونه زیرنویس فارسی است</span></div><div class="preview-caption">پیش‌نمایش ظاهر زیرنویس</div></div>
+              <div class="subtitle-preview"><div class="preview-top"><span></span><span class="preview-live"><i></i> زنده</span></div><div class="preview-screen"><div class="film-grain"></div><span id="preview-text">سلام، این یک نمونه زیرنویس فارسی است</span></div><div class="preview-caption">پیش‌نمایش تقریبی ظاهر زیرنویس (رندر نهایی با libass)</div></div>
               <label class="field-label" for="font-name">خانواده فونت (فونت‌های شناسایی‌شده سیستم)</label>
               <select id="font-name" class="select-control"><option selected>در حال شناسایی فونت‌ها…</option></select>
               <div id="font-warning" class="warning-box hidden"></div>
@@ -339,12 +346,12 @@ app.innerHTML = `
         <footer class="page-footer"><span>SUBHARDENER / LOCAL MEDIA TOOL</span><span>ساخته‌شده برای پخش ساده‌تر، روی هر صفحه‌نمایشی.</span></footer>
       </section>
 
-      <section class="page-content secondary-view hidden" id="queue-view"><div class="page-heading"><div><div class="eyebrow">PROCESS MANAGER / 02</div><h1>صف <em>پردازش</em></h1><p>مدیریت تبدیل‌های جاری و بعدی.</p></div></div><div class="panel coming-soon"><span class="coming-mark">≡</span><h2>صف پردازش</h2><p>نسخه فعلی یک تبدیل را در هر لحظه اجرا می‌کند. در نسخه فعلی یک تبدیل در هر لحظه اجرا می‌شود.</p></div></section>
+      <section class="page-content secondary-view hidden" id="queue-view"><div class="page-heading"><div><div class="eyebrow">PROCESS MANAGER / 02</div><h1>صف <em>پردازش</em></h1><p>مدیریت تبدیل‌های جاری و بعدی.</p></div></div><div class="panel coming-soon"><span class="coming-mark">≡</span><h2>صف پردازش</h2><p>نسخه فعلی یک تبدیل را در هر لحظه اجرا می‌کند. پشتیبانی از صف چندتایی در نسخه‌های بعدی اضافه می‌شود.</p></div></section>
       <section class="page-content secondary-view hidden" id="settings-view"><div class="page-heading"><div><div class="eyebrow">APPLICATION / 03</div><h1>تنظیمات <em>برنامه</em></h1><p>وضعیت موتورهای موردنیاز، پشتیبانی فارسی (libass / HarfBuzz / FriBidi) و فونت‌ها.</p></div></div><div class="panel tool-panel"><h2>موتورهای پردازش و پشتیبانی فارسی</h2><div id="tool-details" class="tool-details">در حال بررسی…</div><button class="button button-outline" id="recheck-tools">بررسی دوباره</button></div></section>
       <div class="toast" id="toast" role="status" aria-live="polite"></div>
       <div class="fs-preview hidden" id="fs-preview" role="dialog" aria-label="پیش‌نمایش تمام‌صفحه زیرنویس">
         <video id="fs-video" class="fs-video" controls loop playsinline></video>
-        <div class="fs-placeholder" id="fs-placeholder">ویدیویی انتخاب نشده است؛ این پیش‌نمایش روی پس‌زمینه نمونه است.</div>
+        <div class="fs-placeholder" id="fs-placeholder">ویدیویی انتخاب نشده است؛ این پیش‌نمایش تقریبی روی پس‌زمینه نمونه است.</div>
         <div class="fs-subtitle" id="fs-subtitle">سلام، این یک نمونه زیرنویس فارسی است</div>
         <div class="fs-controls">
           <label>اندازه <input type="range" id="fs-font-size" min="16" max="48" value="28" /></label>
@@ -363,10 +370,17 @@ app.innerHTML = `
 const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 const toast = (message: string, isError = false) => {
   const node = $("#toast");
+  if (toastTimer !== null) {
+    window.clearTimeout(toastTimer);
+    toastTimer = null;
+  }
   node.textContent = message;
   node.classList.toggle("error", isError);
   node.classList.add("show");
-  window.setTimeout(() => node.classList.remove("show"), 4600);
+  toastTimer = window.setTimeout(() => {
+    node.classList.remove("show");
+    toastTimer = null;
+  }, 4600);
 };
 const escapeHtml = (value: string) =>
   value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char] ?? char));
@@ -390,6 +404,11 @@ const prettyBytes = (bytes: number | null) => {
   return `${value.toFixed(unit > 1 ? 1 : 0)} ${units[unit]}`;
 };
 const baseName = (path: string) => path.split(/[\\/]/).pop() || "video";
+const fileExtension = (path: string) => {
+  const name = baseName(path);
+  const dot = name.lastIndexOf(".");
+  return dot >= 0 ? name.slice(dot + 1).toLowerCase() : "";
+};
 
 function getCurrentOutputSettings() {
   return {
@@ -503,6 +522,16 @@ async function refreshSizeEstimate() {
   } catch {
     box.classList.add("hidden");
   }
+}
+
+function scheduleSizeEstimate() {
+  if (estimateTimer !== null) {
+    window.clearTimeout(estimateTimer);
+  }
+  estimateTimer = window.setTimeout(() => {
+    estimateTimer = null;
+    void refreshSizeEstimate();
+  }, 150);
 }
 
 function renderAudioOptions() {
@@ -620,14 +649,7 @@ function refreshReadyState() {
         : "همه‌چیز آماده است؛ خروجی در یک فایل جدید و بدون بازنویسی فایل‌های موجود ذخیره می‌شود.";
 }
 
-async function selectVideo() {
-  const selected = await open({
-    multiple: false,
-    directory: false,
-    title: "انتخاب فایل ویدئو",
-    filters: [{ name: "Video", extensions: ["mkv", "mp4", "m4v", "mov", "avi", "webm", "ts", "mpeg", "mpg"] }]
-  });
-  if (typeof selected !== "string") return;
+async function loadVideoPath(selected: string) {
   try {
     const result = await invoke<MediaInfo>("probe_media", { inputPath: selected });
     media = result;
@@ -651,15 +673,18 @@ async function selectVideo() {
   }
 }
 
-async function selectExternalSubtitle() {
+async function selectVideo() {
   const selected = await open({
     multiple: false,
     directory: false,
-    title: "انتخاب فایل زیرنویس",
-    filters: [{ name: "Subtitle", extensions: ["srt", "ass", "ssa", "vtt", "sub", "idx", "sup"] }]
+    title: "انتخاب فایل ویدئو",
+    filters: [{ name: "Video", extensions: Array.from(VIDEO_EXTENSIONS) }]
   });
   if (typeof selected !== "string") return;
+  await loadVideoPath(selected);
+}
 
+async function loadExternalSubtitlePath(selected: string) {
   try {
     const check = await invoke<ExternalSubtitleCheck>("inspect_external_subtitle", { subtitlePath: selected });
     const warn = $("#subtitle-warning");
@@ -691,6 +716,34 @@ async function selectExternalSubtitle() {
   }
 }
 
+async function selectExternalSubtitle() {
+  const selected = await open({
+    multiple: false,
+    directory: false,
+    title: "انتخاب فایل زیرنویس",
+    filters: [{ name: "Subtitle", extensions: Array.from(SUBTITLE_EXTENSIONS) }]
+  });
+  if (typeof selected !== "string") return;
+  await loadExternalSubtitlePath(selected);
+}
+
+async function handleDroppedPaths(paths: string[]) {
+  if (busy || !paths.length) return;
+  const videoPath = paths.find((p) => VIDEO_EXTENSIONS.has(fileExtension(p)));
+  const subPath = paths.find((p) => SUBTITLE_EXTENSIONS.has(fileExtension(p)));
+
+  if (!videoPath && !subPath) {
+    toast("فرمت فایل رهاشده پشتیبانی نمی‌شود (ویدیو یا زیرنویس معتبر انتخاب کن).", true);
+    return;
+  }
+  if (videoPath) {
+    await loadVideoPath(videoPath);
+  }
+  if (subPath) {
+    await loadExternalSubtitlePath(subPath);
+  }
+}
+
 async function beginConversion() {
   if (!media || busy) return;
   const subtitleSource: SubtitleSource | null = externalSubtitle
@@ -719,8 +772,9 @@ async function beginConversion() {
   $("#convert-button").classList.add("busy-button");
   $("#progress-state").textContent = "در حال آماده‌سازی…";
   $("#progress-percent").textContent = "0%";
-  $("#progress-bar").classList.remove("indeterminate");
-  $("#progress-bar").setAttribute("style", "width: 0%");
+  const bar = $("#progress-bar");
+  bar.classList.remove("indeterminate");
+  bar.style.width = "0%";
 
   try {
     await invoke("start_conversion", {
@@ -773,39 +827,64 @@ function updatePreview() {
   preview.style.background = bgEnabled ? bgColor : "transparent";
   preview.style.padding = bgEnabled ? "2px 10px" : "0";
   preview.style.borderRadius = bgEnabled ? "6px" : "0";
-  // sync fullscreen controls + overlay
-  const setVal = (sel: string, v: string) => { const el = $(sel) as HTMLInputElement; if (el.value !== v) el.value = v; };
-  setVal("#fs-font-size", String(size)); setVal("#fs-margin", String(margin));
-  setVal("#fs-outline", String(outline)); setVal("#fs-text-color", textColor); setVal("#fs-bg-color", bgColor);
+
+  // Sync fullscreen controls + proportionally scaled overlay (libass default PlayResY=288)
+  const setVal = (sel: string, v: string) => {
+    const el = $(sel) as HTMLInputElement;
+    if (el.value !== v) el.value = v;
+  };
+  setVal("#fs-font-size", String(size));
+  setVal("#fs-margin", String(margin));
+  setVal("#fs-outline", String(outline));
+  setVal("#fs-text-color", textColor);
+  setVal("#fs-bg-color", bgColor);
   ($("#fs-bg-enabled") as HTMLInputElement).checked = bgEnabled;
+
+  const video = $("#fs-video") as HTMLVideoElement;
+  const refHeight = video.clientHeight > 0 ? video.clientHeight : window.innerHeight || 720;
+  const libassScale = refHeight / 288;
+
   const fs = $("#fs-subtitle");
   fs.style.fontFamily = `"${font}", "Tahoma", sans-serif`;
-  fs.style.fontSize = `${size * 1.6}px`;
-  fs.style.bottom = `${margin * 1.6}px`;
+  fs.style.fontSize = `${Math.max(14, Math.round(size * libassScale * 0.72))}px`;
+  fs.style.bottom = `${Math.max(12, Math.round(margin * libassScale))}px`;
   fs.style.color = textColor;
   fs.style.background = bgEnabled ? bgColor : "transparent";
   fs.style.padding = bgEnabled ? "4px 18px" : "0";
   fs.style.borderRadius = bgEnabled ? "8px" : "0";
-  fs.style.textShadow = bgEnabled ? "none" : `0 2px ${Math.max(1, outline * 2)}px #000, 1px 1px #000, -1px -1px #000`;
+  const scaledOutline = Math.max(1, Math.round(outline * (libassScale * 0.6)));
+  fs.style.textShadow = bgEnabled
+    ? "none"
+    : `0 2px ${scaledOutline}px #000, 1px 1px #000, -1px -1px #000`;
 }
 
 function openFullscreenPreview() {
   const modal = $("#fs-preview");
   const video = $("#fs-video") as HTMLVideoElement;
+  const placeholder = $("#fs-placeholder");
   modal.classList.remove("hidden");
   if (media?.path) {
-    try { video.src = convertFileSrc(media.path); } catch { video.removeAttribute("src"); }
-    $("#fs-placeholder").classList.add("hidden");
-    video.classList.remove("hidden");
-    void video.play().catch(() => undefined);
+    try {
+      video.src = convertFileSrc(media.path);
+      placeholder.classList.add("hidden");
+      video.classList.remove("hidden");
+      void video.play().catch(() => undefined);
+    } catch {
+      video.removeAttribute("src");
+      video.classList.add("hidden");
+      placeholder.textContent = "پخش مستقیم این فایل در پیش‌نمایش مرورگر پشتیبانی نمی‌شود؛ پیش‌نمایش تقریبی روی پس‌زمینه نمونه نمایش داده می‌شود.";
+      placeholder.classList.remove("hidden");
+    }
   } else {
     video.removeAttribute("src");
     video.classList.add("hidden");
-    $("#fs-placeholder").classList.remove("hidden");
+    placeholder.textContent = "ویدیویی انتخاب نشده است؛ این پیش‌نمایش تقریبی روی پس‌زمینه نمونه است.";
+    placeholder.classList.remove("hidden");
   }
   updatePreview();
   void modal.requestFullscreen?.().catch(() => undefined);
 }
+
 function closeFullscreenPreview() {
   const modal = $("#fs-preview");
   const video = $("#fs-video") as HTMLVideoElement;
@@ -936,8 +1015,10 @@ $("#remove-video").addEventListener("click", () => {
   externalSubtitleInfo = null;
   selectedSubtitleIndex = null;
   selectedAudioIndices.clear();
+  $("#external-label").textContent = "فایل SRT، ASS، SSA یا VTT را اضافه کن.";
   $("#subtitle-meta-card").classList.add("hidden");
   $("#subtitle-warning").classList.add("hidden");
+  $("#clear-external").classList.add("hidden");
   refreshMediaCard();
   renderSubtitleOptions();
   renderAudioOptions();
@@ -987,7 +1068,7 @@ $("#output-profile").addEventListener("change", () => {
 
 $("#crf-slider").addEventListener("input", () => {
   $("#crf-value").textContent = ($("#crf-slider") as HTMLInputElement).value;
-  void refreshSizeEstimate();
+  scheduleSizeEstimate();
 });
 ["#preset-select", "#audio-mode", "#stereo-downmix"].forEach((sel) =>
   $(sel).addEventListener("change", () => void refreshSizeEstimate())
@@ -1011,20 +1092,49 @@ $("#recheck-tools").addEventListener("click", () => {
 );
 $("#open-fullscreen-preview").addEventListener("click", openFullscreenPreview);
 $("#close-fullscreen-preview").addEventListener("click", closeFullscreenPreview);
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeFullscreenPreview(); });
-document.addEventListener("fullscreenchange", () => {
-  if (!document.fullscreenElement && !$("#fs-preview").classList.contains("hidden")) closeFullscreenPreview();
+
+const fsVideo = $("#fs-video") as HTMLVideoElement;
+fsVideo.addEventListener("error", () => {
+  if (!media) return;
+  fsVideo.classList.add("hidden");
+  const placeholder = $("#fs-placeholder");
+  placeholder.textContent =
+    "فرمت یا کدک این ویدیو (مثل MKV/HEVC) در پیش‌نمایش WebView2 قابل پخش نیست؛ پیش‌نمایش تقریبی زیرنویس روی پس‌زمینه نمونه نمایش داده می‌شود و تبدیل نهایی توسط FFmpeg/libass انجام می‌گیرد.";
+  placeholder.classList.remove("hidden");
+  updatePreview();
 });
+fsVideo.addEventListener("loadedmetadata", updatePreview);
+window.addEventListener("resize", () => {
+  if (!$("#fs-preview").classList.contains("hidden")) {
+    updatePreview();
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeFullscreenPreview();
+});
+document.addEventListener("fullscreenchange", () => {
+  if (!document.fullscreenElement && !$("#fs-preview").classList.contains("hidden")) {
+    closeFullscreenPreview();
+  }
+  updatePreview();
+});
+
 const syncFromFs = (fsSel: string, mainSel: string) => {
   $(fsSel).addEventListener("input", () => {
-    const from = $(fsSel) as HTMLInputElement; const to = $(mainSel) as HTMLInputElement;
-    if (from.type === "checkbox") to.checked = from.checked; else to.value = from.value;
+    const from = $(fsSel) as HTMLInputElement;
+    const to = $(mainSel) as HTMLInputElement;
+    if (from.type === "checkbox") to.checked = from.checked;
+    else to.value = from.value;
     updatePreview();
   });
 };
-syncFromFs("#fs-font-size", "#font-size"); syncFromFs("#fs-margin", "#margin");
-syncFromFs("#fs-outline", "#outline"); syncFromFs("#fs-text-color", "#text-color");
-syncFromFs("#fs-bg-color", "#bg-color"); syncFromFs("#fs-bg-enabled", "#bg-enabled");
+syncFromFs("#fs-font-size", "#font-size");
+syncFromFs("#fs-margin", "#margin");
+syncFromFs("#fs-outline", "#outline");
+syncFromFs("#fs-text-color", "#text-color");
+syncFromFs("#fs-bg-color", "#bg-color");
+syncFromFs("#fs-bg-enabled", "#bg-enabled");
 
 $(".nav-list")
   .querySelectorAll<HTMLButtonElement>(".nav-item")
@@ -1039,18 +1149,32 @@ $(".nav-list")
     });
   });
 
+void getCurrentWebview()
+  .onDragDropEvent((event) => {
+    const dropzone = $("#video-dropzone");
+    if (event.payload.type === "enter" || event.payload.type === "over") {
+      dropzone.classList.add("drag-over");
+    } else if (event.payload.type === "drop") {
+      dropzone.classList.remove("drag-over");
+      void handleDroppedPaths(event.payload.paths);
+    } else {
+      dropzone.classList.remove("drag-over");
+    }
+  })
+  .catch(() => undefined);
+
 void listen<Progress>("conversion-progress", (event) => {
   const progress = event.payload;
   const bar = $("#progress-bar");
   if (progress.indeterminate) {
     bar.classList.add("indeterminate");
-    bar.setAttribute("style", "width: 35%");
+    bar.style.width = "35%";
     $("#progress-percent").textContent = prettyDuration(progress.outTimeSeconds, true);
     $("#progress-state").textContent = "در حال تبدیل (مدت نامشخص)…";
   } else {
     bar.classList.remove("indeterminate");
     $("#progress-percent").textContent = `${Math.round(progress.percent)}%`;
-    bar.setAttribute("style", `width: ${progress.percent}%`);
+    bar.style.width = `${progress.percent}%`;
     $("#progress-state").textContent =
       progress.state === "finishing"
         ? "در حال نهایی‌سازی فایل…"
@@ -1067,7 +1191,9 @@ void listen<{ state: string; outputPath: string }>("conversion-finished", (event
   if (event.payload.state === "completed") {
     $("#progress-state").textContent = "تبدیل کامل شد";
     $("#progress-percent").textContent = "100%";
-    bar.setAttribute("style", "width: 100%");
+    bar.style.width = "100%";
+  } else if (event.payload.state === "failed") {
+    $("#progress-state").textContent = "تبدیل با خطا متوقف شد";
   } else {
     $("#progress-state").textContent = "تبدیل لغو شد";
   }

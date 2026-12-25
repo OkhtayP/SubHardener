@@ -8,7 +8,8 @@ use crate::media::{
     tool_command_path,
 };
 use crate::models::{
-    ConversionFinished, ConversionProgress, ConversionRequest, OutputContainer, SubtitleSource,
+    ConversionFinished, ConversionProgress, ConversionRequest, MediaInfo, OutputContainer,
+    SubtitleSource,
 };
 use crate::profiles::{ResolvedEncodingPlan, resolve_encoding_plan};
 use crate::subtitle_encoding::{StagedSubtitle, prepare_working_subtitle};
@@ -41,6 +42,7 @@ pub struct AppState {
     pub active_temp_subtitle_path: StdMutex<Option<PathBuf>>,
     pub active_extracted_subtitle_path: StdMutex<Option<PathBuf>>,
     pub cached_capabilities: Mutex<Option<PersianRenderingCapabilities>>,
+    pub last_probed_media: StdMutex<Option<MediaInfo>>,
     pub busy: AtomicBool,
     pub cancel_requested: AtomicBool,
 }
@@ -127,9 +129,20 @@ impl AppState {
                 return cached.clone();
             }
         }
-        let fresh = tokio::task::spawn_blocking(inspect_persian_capabilities)
-            .await
-            .unwrap_or_else(|_| inspect_persian_capabilities());
+        let fresh = match tokio::task::spawn_blocking(inspect_persian_capabilities).await {
+            Ok(c) => c,
+            Err(_) => {
+                return crate::capabilities::evaluate_persian_capabilities(
+                    false,
+                    None,
+                    false,
+                    None,
+                    "",
+                    "",
+                    &crate::capabilities::ParsedLibassProbe::default(),
+                );
+            }
+        };
         let mut guard = self.cached_capabilities.lock().await;
         *guard = Some(fresh.clone());
         fresh
@@ -143,6 +156,7 @@ impl AppState {
                 .kill()
                 .await
                 .map_err(|e| format!("لغو فرایند ممکن نشد: {e}")),
+            None if self.busy.load(Ordering::SeqCst) => Ok(()),
             None => Err("فرایند فعالی برای لغو وجود ندارد.".to_string()),
         }
     }
@@ -206,7 +220,15 @@ pub async fn execute_conversion(
                 },
             );
         }
-        Err(_) => {}
+        Err(_) => {
+            let _ = app.emit(
+                "conversion-finished",
+                ConversionFinished {
+                    output_path: output_path_str,
+                    state: "failed".to_string(),
+                },
+            );
+        }
     }
 
     result
@@ -221,14 +243,19 @@ pub async fn execute_conversion_with_progress<F>(
 where
     F: FnMut(ConversionProgress),
 {
-    let input = PathBuf::from(&request.input_path);
+    let raw_input = PathBuf::from(&request.input_path);
     let output = PathBuf::from(&request.output_path);
-    validate_conversion_paths(&input, &output)?;
+    validate_conversion_paths(&raw_input, &output)?;
+    let input = raw_input.canonicalize().unwrap_or(raw_input);
 
     if let Some(ext) = output.extension().and_then(|e| e.to_str())
         && let Some(ext_container) = OutputContainer::from_extension(ext)
     {
         request.output_settings.container = ext_container;
+    }
+
+    if state.cancel_requested.load(Ordering::SeqCst) {
+        return Err("تبدیل توسط کاربر لغو شد.".to_string());
     }
 
     let caps = state.get_or_inspect_capabilities(false).await;
@@ -246,7 +273,14 @@ where
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("ffmpeg"));
 
-    let media = probe_media_path(&input)?;
+    let input_for_probe = input.clone();
+    let media = tokio::task::spawn_blocking(move || probe_media_path(&input_for_probe))
+        .await
+        .map_err(|e| format!("خطا در اجرای تحلیل ویدئو: {e}"))??;
+
+    if state.cancel_requested.load(Ordering::SeqCst) {
+        return Err("تبدیل توسط کاربر لغو شد.".to_string());
+    }
 
     // Keep temporary extracted/normalized subtitle copies alive for the full duration of FFmpeg,
     // and register them in AppState so forced exit cleanup also removes them.
@@ -274,14 +308,24 @@ where
             } else {
                 // Extract embedded non-ASS text subtitle (e.g. MKV SubRip/WebVTT) to a temp file
                 // without modifying the original MKV, then run full Persian RTL/BiDi normalization.
-                let extracted =
-                    extract_embedded_subtitle_to_temp(&ffmpeg_bin, &input, *subtitle_index)?;
+                let ff_clone = ffmpeg_bin.clone();
+                let in_clone = input.clone();
+                let sub_idx = *subtitle_index;
+                let extracted = tokio::task::spawn_blocking(move || {
+                    extract_embedded_subtitle_to_temp(&ff_clone, &in_clone, sub_idx)
+                })
+                .await
+                .map_err(|e| format!("خطا در استخراج زیرنویس داخلی: {e}"))??;
                 *state
                     .active_extracted_subtitle_path
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()) = Some(extracted.path.clone());
 
-                let (staged, enc_report) = prepare_working_subtitle(&extracted.path)?;
+                let ext_path = extracted.path.clone();
+                let (staged, enc_report) =
+                    tokio::task::spawn_blocking(move || prepare_working_subtitle(&ext_path))
+                        .await
+                        .map_err(|e| format!("خطا در آماده‌سازی زیرنویس: {e}"))??;
                 let working_path = staged.path.to_string_lossy().to_string();
                 if staged.is_temporary() {
                     *state
@@ -300,12 +344,20 @@ where
             }
         }
         SubtitleSource::External { subtitle_path } => {
-            let orig_sub = Path::new(subtitle_path);
-            let check = inspect_external_subtitle_path(orig_sub)?;
+            let orig_sub = PathBuf::from(subtitle_path);
+            let orig_for_check = orig_sub.clone();
+            let check = tokio::task::spawn_blocking(move || {
+                inspect_external_subtitle_path(&orig_for_check)
+            })
+            .await
+            .map_err(|e| format!("خطا در بررسی زیرنویس خارجی: {e}"))??;
             if !check.supported {
                 return Err(check.message);
             }
-            let (staged, enc_report) = prepare_working_subtitle(orig_sub)?;
+            let (staged, enc_report) =
+                tokio::task::spawn_blocking(move || prepare_working_subtitle(&orig_sub))
+                    .await
+                    .map_err(|e| format!("خطا در آماده‌سازی زیرنویس: {e}"))??;
             let working_path = staged.path.to_string_lossy().to_string();
             if staged.is_temporary() {
                 *state
@@ -324,6 +376,11 @@ where
         }
     };
 
+    if state.cancel_requested.load(Ordering::SeqCst) {
+        clear_active_temps(state);
+        return Err("تبدیل توسط کاربر لغو شد.".to_string());
+    }
+
     if request.style.fonts_dir.is_none()
         && let Some(portable_fonts) = find_portable_fonts_dir()
     {
@@ -331,23 +388,53 @@ where
     }
 
     let plan = resolve_encoding_plan(&media, &request.output_settings, &request.audio_settings)?;
-    check_destination_disk_space(&output, media.size_bytes)?;
+    let out_for_space = output.clone();
+    let media_size = media.size_bytes;
+    tokio::task::spawn_blocking(move || check_destination_disk_space(&out_for_space, media_size))
+        .await
+        .map_err(|e| format!("خطا در بررسی فضای دیسک: {e}"))??;
 
-    let subtitle_filter = build_subtitle_filter_with_options(
+    let raw_subtitle_filter = build_subtitle_filter_with_options(
         &input,
         &effective_subtitle_source,
         &request.style,
         is_ass_or_ssa,
     )?;
 
-    let atomic_output = AtomicOutput::reserve(&output)?;
+    // Ensure even dimensions for libx264 + yuv420p so odd-dimension vertical/mobile
+    // recordings never fail with "width/height not divisible by 2".
+    let has_odd_dims =
+        media.width.is_some_and(|w| w % 2 != 0) || media.height.is_some_and(|h| h % 2 != 0);
+    let subtitle_filter = if has_odd_dims {
+        format!("scale=trunc(iw/2)*2:trunc(ih/2)*2,{raw_subtitle_filter}")
+    } else {
+        raw_subtitle_filter
+    };
+
+    let out_for_reserve = output.clone();
+    let atomic_output =
+        tokio::task::spawn_blocking(move || AtomicOutput::reserve(&out_for_reserve))
+            .await
+            .map_err(|e| format!("خطا در ایجاد فایل موقت: {e}"))??;
     let temp_output_path = atomic_output.temp_path().to_path_buf();
     *state
         .active_temp_path
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = Some(temp_output_path.clone());
 
-    let args = build_ffmpeg_args(&input, &temp_output_path, &subtitle_filter, &plan);
+    if state.cancel_requested.load(Ordering::SeqCst) {
+        drop(atomic_output);
+        clear_active_temps(state);
+        return Err("تبدیل توسط کاربر لغو شد.".to_string());
+    }
+
+    let args = build_ffmpeg_args_with_video_stream(
+        &input,
+        &temp_output_path,
+        &subtitle_filter,
+        &plan,
+        media.video_global_index,
+    );
 
     let mut child = Command::from(tool_command_path(&ffmpeg_bin))
         .args(&args)
@@ -355,7 +442,10 @@ where
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|e| format!("شروع FFmpeg ممکن نشد: {e}"))?;
+        .map_err(|e| {
+            clear_active_temps(state);
+            format!("شروع FFmpeg ممکن نشد: {e}")
+        })?;
 
     let stdout = child
         .stdout
@@ -367,6 +457,13 @@ where
         .ok_or("گزارش خطای FFmpeg در دسترس نیست.")?;
     {
         let mut guard = state.child.lock().await;
+        if state.cancel_requested.load(Ordering::SeqCst) {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            drop(atomic_output);
+            clear_active_temps(state);
+            return Err("تبدیل توسط کاربر لغو شد.".to_string());
+        }
         *guard = Some(child);
     }
 
@@ -377,43 +474,60 @@ where
     let mut lines = BufReader::new(stdout).lines();
     let mut speed = "—".to_string();
     let mut last_out_seconds = 0.0;
+    let mut read_error: Option<String> = None;
 
-    while let Some(line) = lines
-        .next_line()
-        .await
-        .map_err(|e| format!("خواندن پیشرفت FFmpeg ناموفق بود: {e}"))?
-    {
-        if let Some(value) = line.strip_prefix("speed=") {
-            speed = value.trim().to_string();
-        }
-        if let Some(microseconds) = parse_progress_microseconds(&line) {
-            let seconds = microseconds / 1_000_000.0;
-            last_out_seconds = seconds;
-            let percent = if indeterminate {
-                0.0
-            } else {
-                ((seconds / media.duration_seconds) * 100.0).clamp(0.0, 99.5)
-            };
-            on_progress(ConversionProgress {
-                percent,
-                indeterminate,
-                out_time_seconds: seconds,
-                speed: speed.clone(),
-                state: "running".to_string(),
-            });
-        }
-        if line.trim() == "progress=end" {
-            on_progress(ConversionProgress {
-                percent: 100.0,
-                indeterminate: false,
-                out_time_seconds: last_out_seconds,
-                speed: speed.clone(),
-                state: "finishing".to_string(),
-            });
+    loop {
+        match lines.next_line().await {
+            Ok(Some(line)) => {
+                if let Some(value) = line.strip_prefix("speed=") {
+                    speed = value.trim().to_string();
+                }
+                if let Some(microseconds) = parse_progress_microseconds(&line) {
+                    let seconds = microseconds / 1_000_000.0;
+                    last_out_seconds = seconds;
+                    let percent = if indeterminate {
+                        0.0
+                    } else {
+                        ((seconds / media.duration_seconds) * 100.0).clamp(0.0, 99.5)
+                    };
+                    on_progress(ConversionProgress {
+                        percent,
+                        indeterminate,
+                        out_time_seconds: seconds,
+                        speed: speed.clone(),
+                        state: "running".to_string(),
+                    });
+                }
+                if line.trim() == "progress=end" {
+                    on_progress(ConversionProgress {
+                        percent: 100.0,
+                        indeterminate: false,
+                        out_time_seconds: last_out_seconds,
+                        speed: speed.clone(),
+                        state: "finishing".to_string(),
+                    });
+                }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                read_error = Some(format!("خواندن پیشرفت FFmpeg ناموفق بود: {e}"));
+                break;
+            }
         }
     }
 
     let maybe_child = state.child.lock().await.take();
+    if let Some(err_msg) = read_error {
+        if let Some(mut child) = maybe_child {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+        let _ = stderr_task.await;
+        drop(atomic_output);
+        clear_active_temps(state);
+        return Err(err_msg);
+    }
+
     let status = match maybe_child {
         Some(mut child) => child
             .wait()
@@ -453,7 +567,9 @@ where
         return Err(classified.to_user_string());
     }
 
-    atomic_output.commit()?;
+    tokio::task::spawn_blocking(move || atomic_output.commit())
+        .await
+        .map_err(|e| format!("خطا در نهایی‌سازی فایل خروجی: {e}"))??;
     clear_active_temps(state);
 
     on_progress(ConversionProgress {
@@ -476,13 +592,27 @@ pub fn build_ffmpeg_args(
     subtitle_filter: &str,
     plan: &ResolvedEncodingPlan,
 ) -> Vec<String> {
+    build_ffmpeg_args_with_video_stream(input, temp_output, subtitle_filter, plan, None)
+}
+
+pub fn build_ffmpeg_args_with_video_stream(
+    input: &Path,
+    temp_output: &Path,
+    subtitle_filter: &str,
+    plan: &ResolvedEncodingPlan,
+    video_global_index: Option<u32>,
+) -> Vec<String> {
+    let video_map = match video_global_index {
+        Some(idx) => format!("0:{idx}"),
+        None => "0:v:0".to_string(),
+    };
     let mut args: Vec<String> = vec![
         "-hide_banner".into(),
         "-y".into(), // Writes strictly to our newly reserved unique temp file.
         "-i".into(),
         input.to_string_lossy().to_string(),
         "-map".into(),
-        "0:v:0".into(),
+        video_map,
     ];
 
     for audio in &plan.audio_plans {

@@ -542,3 +542,133 @@ async fn active_conversion_cancellation_terminates_ffmpeg_and_cleans_temp() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn odd_dimension_video_and_attached_pic_cover_art_convert_cleanly() {
+    let dir = temp_test_dir("odd-dim-cover-art");
+    let raw_odd = dir.join("odd_321x181.mkv");
+    let cover_jpg = dir.join("cover.jpg");
+    let mp4_with_cover = dir.join("with_cover.mp4");
+    let sub = dir.join("sub.srt");
+    let out_odd = dir.join("out_even.mp4");
+    let out_cover = dir.join("out_from_cover.mp4");
+
+    // 1. Generate a true 321x181 (odd width & height) yuv444p video in MKV.
+    let gen_odd = tool_command("ffmpeg")
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=navy:s=321x181:r=24:d=1,format=yuv444p",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv444p",
+        ])
+        .arg(&raw_odd)
+        .status()
+        .unwrap();
+    assert!(
+        gen_odd.success(),
+        "failed to create odd-dimension test video"
+    );
+
+    fs::write(
+        &sub,
+        "1\n00:00:00,000 --> 00:00:00,900\nتست ابعاد فرد و کاور آرت\n",
+    )
+    .unwrap();
+
+    let probed_odd = probe_media_path(&raw_odd).unwrap();
+    assert_eq!(probed_odd.width, Some(321));
+    assert_eq!(probed_odd.height, Some(181));
+
+    let state = AppState::default();
+    let req_odd = ConversionRequest {
+        input_path: raw_odd.to_string_lossy().to_string(),
+        output_path: out_odd.to_string_lossy().to_string(),
+        subtitle_source: SubtitleSource::External {
+            subtitle_path: sub.to_string_lossy().to_string(),
+        },
+        style: default_style(),
+        output_settings: OutputSettings::default(),
+        audio_settings: AudioSettings::default(),
+    };
+
+    execute_conversion_with_progress(&state, req_odd, |_| {})
+        .await
+        .expect("odd-dimension video must convert cleanly to even yuv420p");
+
+    let probed_out = probe_media_path(&out_odd).unwrap();
+    assert_eq!(probed_out.width, Some(320));
+    assert_eq!(probed_out.height, Some(180));
+    assert_eq!(probed_out.video_codec.as_deref(), Some("h264"));
+
+    // 2. Mux an MP4 with an attached_pic JPEG cover art stream alongside the real video.
+    let gen_cover = tool_command("ffmpeg")
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=160x160:d=1",
+            "-frames:v",
+            "1",
+        ])
+        .arg(&cover_jpg)
+        .status()
+        .unwrap();
+    assert!(gen_cover.success(), "failed to create cover art");
+
+    let mux = tool_command("ffmpeg")
+        .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+        .arg(&out_odd)
+        .args(["-i"])
+        .arg(&cover_jpg)
+        .args([
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:v:0",
+            "-c",
+            "copy",
+            "-disposition:v:1",
+            "attached_pic",
+        ])
+        .arg(&mp4_with_cover)
+        .status()
+        .unwrap();
+    assert!(mux.success(), "failed to mux MP4 with cover art");
+
+    let probed_cover = probe_media_path(&mp4_with_cover).unwrap();
+    assert_eq!(probed_cover.width, Some(320));
+    assert_eq!(probed_cover.height, Some(180));
+    assert_eq!(probed_cover.video_global_index, Some(0));
+
+    let req_cover = ConversionRequest {
+        input_path: mp4_with_cover.to_string_lossy().to_string(),
+        output_path: out_cover.to_string_lossy().to_string(),
+        subtitle_source: SubtitleSource::External {
+            subtitle_path: sub.to_string_lossy().to_string(),
+        },
+        style: default_style(),
+        output_settings: OutputSettings::default(),
+        audio_settings: AudioSettings::default(),
+    };
+    execute_conversion_with_progress(&state, req_cover, |_| {})
+        .await
+        .expect("MP4 with attached_pic cover art must convert cleanly");
+
+    let probed_cover_out = probe_media_path(&out_cover).unwrap();
+    assert_eq!(probed_cover_out.width, Some(320));
+    assert_eq!(probed_cover_out.height, Some(180));
+
+    let _ = fs::remove_dir_all(&dir);
+}

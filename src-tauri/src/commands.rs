@@ -7,8 +7,18 @@ use crate::models::{
 };
 use crate::profiles::estimate_output_size as compute_size_estimate;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "protocol-asset")]
+use tauri::Manager;
 use tauri::{AppHandle, State};
+
+struct BusyGuard<'a>(&'a AtomicBool);
+
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
 
 #[tauri::command]
 pub async fn check_tools() -> Result<ToolStatus, String> {
@@ -32,10 +42,28 @@ pub async fn discover_fonts() -> Result<FontDiscoveryResult, String> {
 }
 
 #[tauri::command]
-pub async fn probe_media(input_path: String) -> Result<MediaInfo, String> {
-    tauri::async_runtime::spawn_blocking(move || probe_media_path(&PathBuf::from(input_path)))
-        .await
-        .map_err(|e| e.to_string())?
+pub async fn probe_media(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input_path: String,
+) -> Result<MediaInfo, String> {
+    let media =
+        tauri::async_runtime::spawn_blocking(move || probe_media_path(&PathBuf::from(input_path)))
+            .await
+            .map_err(|e| e.to_string())??;
+
+    #[cfg(feature = "protocol-asset")]
+    {
+        let _ = app.asset_protocol_scope().allow_file(&media.path);
+    }
+    #[cfg(not(feature = "protocol-asset"))]
+    let _ = &app;
+
+    if let Ok(mut guard) = state.last_probed_media.lock() {
+        *guard = Some(media.clone());
+    }
+
+    Ok(media)
 }
 
 #[tauri::command]
@@ -51,10 +79,26 @@ pub async fn inspect_external_subtitle(
 
 #[tauri::command]
 pub async fn estimate_output_size(
+    state: State<'_, AppState>,
     input_path: String,
     output_settings: OutputSettings,
     audio_settings: AudioSettings,
 ) -> Result<SizeEstimate, String> {
+    let cached = state
+        .last_probed_media
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+        .filter(|m| m.path == input_path);
+
+    if let Some(media) = cached {
+        return Ok(compute_size_estimate(
+            &media,
+            &output_settings,
+            &audio_settings,
+        ));
+    }
+
     tauri::async_runtime::spawn_blocking(move || {
         let media = probe_media_path(&PathBuf::from(input_path))?;
         Ok(compute_size_estimate(
@@ -76,11 +120,10 @@ pub async fn start_conversion(
     if state.busy.swap(true, Ordering::SeqCst) {
         return Err("یک تبدیل دیگر در حال اجراست.".to_string());
     }
+    let _busy_guard = BusyGuard(&state.busy);
     state.cancel_requested.store(false, Ordering::SeqCst);
 
-    let result = execute_conversion(&app, &state, request).await;
-    state.busy.store(false, Ordering::SeqCst);
-    result
+    execute_conversion(&app, &state, request).await
 }
 
 #[tauri::command]

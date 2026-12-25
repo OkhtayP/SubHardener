@@ -862,7 +862,30 @@ pub fn isolate_ltr_technical_tokens(text: &str) -> String {
     let mut i = 0usize;
 
     while i < text.len() {
-        let ch = text[i..].chars().next().unwrap();
+        let rest = &text[i..];
+
+        // Never inject BiDi isolate characters inside inline ASS `{...}` override blocks.
+        if rest.starts_with('{')
+            && let Some(close) = rest.find('}')
+        {
+            out.push_str(&rest[..=close]);
+            i += close + 1;
+            continue;
+        }
+
+        // Never inject BiDi isolate characters inside inline HTML/VTT `<...>` markup tags.
+        if rest.starts_with('<')
+            && let Some(close) = rest.find('>')
+        {
+            let inside = &rest[1..close];
+            if !inside.is_empty() && !inside.contains('<') {
+                out.push_str(&rest[..=close]);
+                i += close + 1;
+                continue;
+            }
+        }
+
+        let ch = rest.chars().next().unwrap();
         let ch_len = ch.len_utf8();
 
         if matches!(ch, '\u{2066}' | '\u{2067}' | '\u{2068}') {
@@ -906,13 +929,19 @@ pub fn isolate_ltr_technical_tokens(text: &str) -> String {
 ///   duplicating, preserves valid inner controls, and safely repairs malformed/unbalanced
 ///   controls instead of skipping the line.
 /// - Isolates LTR technical tokens (`12:30`, `2026/12/25`, `2026-12-25`, `-12`, `1.0.0-rc.1`,
-///   URLs) with LRI/PDI.
-/// - Never alters ASS/SSA files.
+///   URLs) with LRI/PDI while skipping inline markup tags.
+/// - Dedicated to SRT/VTT; ASS/SSA files are handled separately by `wrap_persian_ass_dialogue_with_rle`.
 pub fn wrap_persian_srt_lines_with_rle(text: &str) -> (String, bool) {
     let lines: Vec<&str> = text
         .split('\n')
         .map(|l| l.strip_suffix('\r').unwrap_or(l))
         .collect();
+
+    let is_vtt = lines
+        .iter()
+        .map(|l| l.trim())
+        .find(|l| !l.is_empty())
+        .is_some_and(|first| first.starts_with("WEBVTT"));
 
     let mut changed = false;
     let mut in_vtt_non_cue_block = false;
@@ -930,10 +959,11 @@ pub fn wrap_persian_srt_lines_with_rle(text: &str) -> (String, bool) {
             continue;
         }
 
-        if trimmed.starts_with("WEBVTT")
-            || trimmed.starts_with("NOTE")
-            || trimmed.starts_with("STYLE")
-            || trimmed.starts_with("REGION")
+        if is_vtt
+            && (trimmed.starts_with("WEBVTT")
+                || trimmed.starts_with("NOTE")
+                || trimmed.starts_with("STYLE")
+                || trimmed.starts_with("REGION"))
         {
             in_vtt_non_cue_block = !trimmed.starts_with("WEBVTT");
             out.push_str(line);
@@ -996,40 +1026,164 @@ pub fn wrap_persian_srt_lines_with_rle(text: &str) -> (String, bool) {
     (out, changed)
 }
 
+fn split_leading_ass_tags(segment: &str) -> (&str, &str) {
+    let mut pos = 0usize;
+    while pos < segment.len() {
+        let rest = &segment[pos..];
+        if rest.starts_with('{')
+            && let Some(close) = rest.find('}')
+        {
+            pos += close + 1;
+            continue;
+        }
+        break;
+    }
+    (&segment[..pos], &segment[pos..])
+}
+
+fn wrap_single_ass_line_segment(segment: &str) -> (String, bool) {
+    let (lead_tags, core) = split_leading_ass_tags(segment);
+    if core.trim().is_empty() || !contains_arabic_or_persian(core) {
+        return (segment.to_string(), false);
+    }
+
+    let analysis = analyze_bidi_controls(core);
+    if analysis.has_outer_rtl {
+        return (segment.to_string(), false);
+    }
+
+    let clean_core = if analysis.balanced {
+        core.to_string()
+    } else {
+        sanitize_malformed_bidi_controls(core)
+    };
+
+    let post_analysis = analyze_bidi_controls(&clean_core);
+    if post_analysis.has_outer_rtl {
+        let changed = clean_core != core;
+        (format!("{lead_tags}{clean_core}"), changed)
+    } else {
+        let isolated = isolate_ltr_technical_tokens(&clean_core);
+        (format!("{lead_tags}\u{202B}{isolated}\u{202C}"), true)
+    }
+}
 
 /// Wrap Persian ASS dialogue text in an RTL embedding so libass keeps
-/// mixed Persian/Latin punctuation order. Override tags stay outside.
+/// mixed Persian/Latin punctuation order. Respects `[Events]` `Format:` column
+/// count, splits on `\N`/`\n` hard breaks, and keeps all `{...}` override tags
+/// untouched.
 pub fn wrap_persian_ass_dialogue_with_rle(text: &str) -> (String, bool) {
     let mut out = String::with_capacity(text.len() + 64);
     let mut changed = false;
+    let mut in_events = false;
+    let mut text_col: usize = 9;
+
     for line in text.split_inclusive('\n') {
         let (body, newline) = match line.strip_suffix('\n') {
-            Some(b) => (b.strip_suffix('\r').unwrap_or(b), if b.ends_with('\r') { "\r\n" } else { "\n" }),
+            Some(b) => (
+                b.strip_suffix('\r').unwrap_or(b),
+                if b.ends_with('\r') { "\r\n" } else { "\n" },
+            ),
             None => (line, ""),
         };
+        let trimmed = body.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_events = trimmed.eq_ignore_ascii_case("[Events]");
+            out.push_str(line);
+            continue;
+        }
+        if in_events && let Some(fmt_rest) = trimmed.strip_prefix("Format:") {
+            if let Some(idx) = fmt_rest
+                .split(',')
+                .position(|col| col.trim().eq_ignore_ascii_case("Text"))
+            {
+                text_col = idx;
+            }
+            out.push_str(line);
+            continue;
+        }
         if !body.starts_with("Dialogue:") {
             out.push_str(line);
             continue;
         }
-        let mut parts: Vec<&str> = body.splitn(10, ',').collect();
-        if parts.len() < 10 || !contains_arabic_or_persian(parts[9]) || parts[9].contains('\u{202B}') {
+
+        let num_fields = text_col + 1;
+        let mut parts: Vec<&str> = body.splitn(num_fields, ',').collect();
+        if parts.len() < num_fields || !contains_arabic_or_persian(parts[text_col]) {
             out.push_str(line);
             continue;
         }
-        let dialogue = parts[9];
-        let (tags, rest) = if dialogue.starts_with('{') {
-            match dialogue.find('}') {
-                Some(end) => dialogue.split_at(end + 1),
-                None => ("", dialogue),
+
+        // Split dialogue on ASS hard line breaks (\N and \n) outside {...} tags so
+        // every Persian line preserves RTL base direction in FriBidi/libass.
+        let dialogue = parts[text_col];
+        let mut rebuilt = String::with_capacity(dialogue.len() + 16);
+        let mut seg_start = 0usize;
+        let mut i = 0usize;
+        let mut in_tag = false;
+        let mut line_changed = false;
+        let bytes = dialogue.as_bytes();
+
+        while i < bytes.len() {
+            match bytes[i] {
+                b'{' => {
+                    in_tag = true;
+                    i += 1;
+                }
+                b'}' => {
+                    in_tag = false;
+                    i += 1;
+                }
+                b'\\' if !in_tag && i + 1 < bytes.len() && matches!(bytes[i + 1], b'N' | b'n') => {
+                    let (seg_out, seg_ch) = wrap_single_ass_line_segment(&dialogue[seg_start..i]);
+                    rebuilt.push_str(&seg_out);
+                    rebuilt.push_str(&dialogue[i..i + 2]);
+                    line_changed |= seg_ch;
+                    i += 2;
+                    seg_start = i;
+                }
+                _ => {
+                    i += 1;
+                }
             }
-        } else { ("", dialogue) };
-        let wrapped = format!("{tags}\u{202B}{}\u{202C}", isolate_ltr_technical_tokens(rest));
-        parts[9] = &wrapped;
+        }
+        let (tail_out, tail_ch) = wrap_single_ass_line_segment(&dialogue[seg_start..]);
+        rebuilt.push_str(&tail_out);
+        line_changed |= tail_ch;
+
+        if !line_changed {
+            out.push_str(line);
+            continue;
+        }
+
+        parts[text_col] = &rebuilt;
         out.push_str(&parts.join(","));
         out.push_str(newline);
         changed = true;
     }
     (out, changed)
+}
+
+/// Normalizes Arabic Yeh (`ي` U+064A) and Arabic Kaf (`ك` U+0643) to Persian
+/// forms (`ی` U+06CC, `ک` U+06A9) when a Windows-1256 file contains Persian
+/// characters or ZWNJ, preventing double-dotted final Yeh in Persian fonts.
+pub fn normalize_cp1256_persian_ye_kaf(text: &str) -> String {
+    let looks_persian = text.chars().any(|c| {
+        matches!(
+            c,
+            '\u{067E}' | '\u{0686}' | '\u{0698}' | '\u{06AF}' | '\u{06A9}' | '\u{200C}'
+        )
+    });
+    if !looks_persian {
+        return text.to_string();
+    }
+    text.chars()
+        .map(|c| match c {
+            '\u{064A}' => '\u{06CC}',
+            '\u{0643}' => '\u{06A9}',
+            _ => c,
+        })
+        .collect()
 }
 
 /// Prepares a subtitle file for FFmpeg/libass without ever modifying the original file.
@@ -1048,7 +1202,14 @@ pub fn prepare_working_subtitle(
         .as_deref()
         .ok_or("متن زیرنویس پس از رمزگشایی در دسترس نیست.")?;
 
-    let clean_decoded = decoded.strip_prefix('\u{FEFF}').unwrap_or(decoded);
+    let clean_raw = decoded.strip_prefix('\u{FEFF}').unwrap_or(decoded);
+    let normalized_owned;
+    let clean_decoded = if report.encoding == DetectedEncoding::Windows1256 {
+        normalized_owned = normalize_cp1256_persian_ye_kaf(clean_raw);
+        normalized_owned.as_str()
+    } else {
+        clean_raw
+    };
     let (final_text, rtl_wrapped) = if report.is_ass_or_ssa && report.has_persian_or_arabic {
         wrap_persian_ass_dialogue_with_rle(clean_decoded)
     } else if !report.is_ass_or_ssa && report.has_persian_or_arabic {
@@ -1411,5 +1572,39 @@ Dialogue: 0,0:00:00.00,0:00:02.00,Main,,0,0,0,,{\\an8\\fnIRANSans}سلام دن�
         assert!(!staged_path.exists());
         assert_eq!(fs::read(&orig).unwrap(), orig_bytes);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ass_midline_override_tags_and_multiline_breaks_are_preserved() {
+        let ass = "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,{\\an8}{\\fad(200,200)}خط اول {\\blur1.5\\fnVazir-2}نسخه 1.0.0\\Nخط دوم فارسی!\n";
+        let (out, changed) = wrap_persian_ass_dialogue_with_rle(ass);
+        assert!(changed);
+        assert!(out.contains("{\\an8}{\\fad(200,200)}\u{202B}خط اول {\\blur1.5\\fnVazir-2}نسخه \u{2066}1.0.0\u{2069}\u{202C}\\N\u{202B}خط دوم فارسی!\u{202C}"), "got: {out}");
+    }
+
+    #[test]
+    fn srt_midline_html_tags_and_note_dialogue_lines_are_safe() {
+        let srt = "1\n00:00:00,000 --> 00:00:02,000\nNOTE: یادداشت مهم با <font color=\"#12-34\">نسخه 2.0</font>\n";
+        let (out, changed) = wrap_persian_srt_lines_with_rle(srt);
+        assert!(changed);
+        assert!(
+            out.contains("<font color=\"#12-34\">"),
+            "HTML tag attribute must not be corrupted: {out}"
+        );
+        assert!(
+            out.contains("\u{202B}NOTE: یادداشت"),
+            "SRT line starting with NOTE must still be wrapped: {out}"
+        );
+    }
+
+    #[test]
+    fn cp1256_persian_ye_kaf_normalizes_only_persian_text() {
+        let persian = "مي\u{200C}روم پچژگك";
+        assert_eq!(
+            normalize_cp1256_persian_ye_kaf(persian),
+            "می\u{200C}روم پچژگک"
+        );
+        let pure_arabic = "مرحبا بكم في عالم";
+        assert_eq!(normalize_cp1256_persian_ye_kaf(pure_arabic), pure_arabic);
     }
 }

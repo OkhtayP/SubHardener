@@ -382,6 +382,7 @@ mod tests {
             size_bytes: Some(50_000_000),
             bit_rate: Some(3_500_000),
             video_codec: Some("h264".into()),
+            video_global_index: Some(0),
             width: Some(width),
             height: Some(height),
             fps: Some(fps),

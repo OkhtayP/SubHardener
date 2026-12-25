@@ -1,10 +1,13 @@
+#[cfg(not(windows))]
 use crate::media::{run_command_with_limits, tool_command};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
 use std::time::Duration;
 
+#[cfg(not(windows))]
 const FONT_CMD_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MAX_FONT_FILE_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_TTC_FONTS: usize = 64;
@@ -286,44 +289,97 @@ fn discover_windows_fonts(map: &mut BTreeMap<String, DiscoveredFont>) {
         }
     }
 
-    // 2. Supplement with Windows registry display names (UTF-8 via PowerShell, fallback `reg query`)
+    // 2. Supplement with Windows registry display names via native Win32 Registry API
+    //    (zero subprocesses — avoids spawning powershell.exe/reg.exe on startup)
     //    without overriding binary-verified `cmap` results already discovered above.
-    let ps_script = concat!(
-        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ",
-        "$paths = @(",
-        "'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts', ",
-        "'HKCU:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts'",
-        "); ",
-        "foreach ($p in $paths) { ",
-        "if (Test-Path $p) { ",
-        "(Get-Item $p).GetValueNames() | ForEach-Object { Write-Output $_ } ",
-        "} }"
-    );
-    let mut ps_cmd = tool_command("powershell");
-    ps_cmd.args(["-NoProfile", "-NonInteractive", "-Command", ps_script]);
-    if let Ok(output) =
-        run_command_with_limits(ps_cmd, FONT_CMD_TIMEOUT, 2 * 1024 * 1024, 128 * 1024)
-        && output.status.success()
-    {
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            add_windows_display_entry_if_absent(line, map);
+    const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as isize;
+    const HKEY_LOCAL_MACHINE: isize = 0x8000_0002u32 as isize;
+    for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        for display_name in enum_windows_registry_font_names(root) {
+            add_windows_display_entry_if_absent(&display_name, map);
         }
-        return;
+    }
+}
+
+#[cfg(windows)]
+fn enum_windows_registry_font_names(root: isize) -> Vec<String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    const KEY_READ: u32 = 0x0002_0019;
+    const ERROR_SUCCESS: i32 = 0;
+    const ERROR_NO_MORE_ITEMS: i32 = 259;
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegOpenKeyExW(
+            hkey: isize,
+            lp_sub_key: *const u16,
+            ul_options: u32,
+            sam_desired: u32,
+            phk_result: *mut isize,
+        ) -> i32;
+        fn RegEnumValueW(
+            hkey: isize,
+            dw_index: u32,
+            lp_value_name: *mut u16,
+            lpcch_value_name: *mut u32,
+            lp_reserved: *mut u32,
+            lp_type: *mut u32,
+            lp_data: *mut u8,
+            lpcb_data: *mut u32,
+        ) -> i32;
+        fn RegCloseKey(hkey: isize) -> i32;
     }
 
-    for key_path in [
-        r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts",
-        r"HKCU\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts",
-    ] {
-        let mut cmd = tool_command("reg");
-        cmd.args(["query", key_path]);
-        if let Ok(output) =
-            run_command_with_limits(cmd, FONT_CMD_TIMEOUT, 2 * 1024 * 1024, 128 * 1024)
-            && output.status.success()
-        {
-            parse_windows_reg_fonts(&String::from_utf8_lossy(&output.stdout), map);
+    let subkey: Vec<u16> =
+        std::ffi::OsStr::new(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+    let mut handle: isize = 0;
+    // SAFETY: `subkey` is NUL-terminated UTF-16 and `handle` is a valid out-pointer.
+    let rc = unsafe { RegOpenKeyExW(root, subkey.as_ptr(), 0, KEY_READ, &mut handle) };
+    if rc != ERROR_SUCCESS || handle == 0 {
+        return Vec::new();
+    }
+
+    let mut names = Vec::new();
+    let mut buf = vec![0u16; 512];
+    let mut index: u32 = 0;
+    loop {
+        let mut len: u32 = buf.len() as u32;
+        // SAFETY: `buf` has capacity `len` u16 elements and `handle` is an open registry key.
+        let status = unsafe {
+            RegEnumValueW(
+                handle,
+                index,
+                buf.as_mut_ptr(),
+                &mut len,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if status == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        if status == ERROR_SUCCESS && len > 0 {
+            let name = String::from_utf16_lossy(&buf[..len as usize]);
+            if !name.trim().is_empty() {
+                names.push(name);
+            }
+        }
+        index = index.saturating_add(1);
+        if index > 10_000 {
+            break;
         }
     }
+    // SAFETY: `handle` was successfully opened by RegOpenKeyExW above.
+    unsafe {
+        RegCloseKey(handle);
+    }
+    names
 }
 
 /// Parses `reg query "...\Fonts"` output into font family entries (testable on all OSes).
@@ -1038,13 +1094,10 @@ HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts
             );
         }
 
-        // Real Latin-only TTF on Linux host -> cmap MUST classify as false!
-        let latin_only =
-            PathBuf::from("/usr/share/fonts/truetype/remy-style-packs/Anton-Regular.ttf");
-        if latin_only.is_file() {
-            let faces = inspect_sfnt_file(&latin_only);
-            assert!(!faces.is_empty());
-            assert_eq!(faces[0].cmap_persian_capable, Some(false));
-        }
+        // Synthetic Latin-only SFNT -> cmap MUST classify as false on all hosts.
+        let latin_bytes = build_synthetic_sfnt(&[0x00, 0x01, 0x00, 0x00], "LatinOnly", 3, false);
+        let latin_faces = parse_sfnt_faces(&latin_bytes);
+        assert_eq!(latin_faces.len(), 1);
+        assert_eq!(latin_faces[0].cmap_persian_capable, Some(false));
     }
 }

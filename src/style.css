@@ -614,3 +614,8 @@ h1 em { color: var(--accent-strong); font-style: normal; }
 .fs-controls input[type=color]{width:34px;height:26px;padding:0;border:none;border-radius:6px;background:transparent;cursor:pointer}
 .fs-controls .button{margin-inline-start:auto}
 .style-panel .style-note{display:none}
+
+.drop-zone.drag-over {
+  border-color: var(--accent);
+  background: rgba(245, 166, 35, 0.12);
+}

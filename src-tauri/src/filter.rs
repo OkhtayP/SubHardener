@@ -68,13 +68,23 @@ pub fn build_subtitle_filter_with_options(
         let alignment = style.alignment.unwrap_or(2).clamp(1, 9);
         let bottom_margin = style.bottom_margin.clamp(0, 200);
         let font_name = sanitize_font_name(&style.font_name);
-        let primary = hex_to_ass_colour(style.text_color.as_deref()).unwrap_or_else(|| "&H00FFFFFF".into());
-        let (border_style, back_colour) = match hex_to_ass_colour(style.background_color.as_deref()) {
-            Some(c) => (3, format!(",BackColour={c}")),
-            None => (1, String::new()),
-        };
+        let primary =
+            hex_to_ass_colour(style.text_color.as_deref()).unwrap_or_else(|| "&H00FFFFFF".into());
+        // In libass/ASS, BorderStyle=3 (opaque box) uses OutlineColour for the box fill
+        // and BackColour for the drop-shadow behind the box.
+        let (border_style, outline_colour, back_colour, effective_outline, effective_shadow) =
+            match hex_to_ass_colour(style.background_color.as_deref()) {
+                Some(c) => (
+                    3,
+                    c,
+                    ",BackColour=&H00000000".to_string(),
+                    outline.max(2),
+                    0,
+                ),
+                None => (1, "&H00000000".to_string(), String::new(), outline, shadow),
+            };
         filter.push_str(&format!(
-            ":force_style='FontName={font_name},FontSize={font_size},PrimaryColour={primary},OutlineColour=&H00000000,BorderStyle={border_style}{back_colour},Outline={outline},Shadow={shadow},Alignment={alignment},MarginV={bottom_margin}'"
+            ":force_style='FontName={font_name},FontSize={font_size},PrimaryColour={primary},OutlineColour={outline_colour},BorderStyle={border_style}{back_colour},Outline={effective_outline},Shadow={effective_shadow},Alignment={alignment},MarginV={bottom_margin}'"
         ));
     }
 
@@ -89,7 +99,12 @@ pub fn hex_to_ass_colour(value: Option<&str>) -> Option<String> {
         return None;
     }
     let (r, g, b) = (&hex[0..2], &hex[2..4], &hex[4..6]);
-    Some(format!("&H00{}{}{}", b.to_ascii_uppercase(), g.to_ascii_uppercase(), r.to_ascii_uppercase()))
+    Some(format!(
+        "&H00{}{}{}",
+        b.to_ascii_uppercase(),
+        g.to_ascii_uppercase(),
+        r.to_ascii_uppercase()
+    ))
 }
 
 pub fn sanitize_font_name(value: &str) -> String {
@@ -250,8 +265,14 @@ mod tests {
 
     #[test]
     fn hex_colours_convert_and_validate_strictly() {
-        assert_eq!(hex_to_ass_colour(Some("#FF8000")).as_deref(), Some("&H000080FF"));
-        assert_eq!(hex_to_ass_colour(Some("#ffffff")).as_deref(), Some("&H00FFFFFF"));
+        assert_eq!(
+            hex_to_ass_colour(Some("#FF8000")).as_deref(),
+            Some("&H000080FF")
+        );
+        assert_eq!(
+            hex_to_ass_colour(Some("#ffffff")).as_deref(),
+            Some("&H00FFFFFF")
+        );
         assert_eq!(hex_to_ass_colour(Some("red")), None);
         assert_eq!(hex_to_ass_colour(Some("#FFF")), None);
         assert_eq!(hex_to_ass_colour(Some("#GGGGGG")), None);
@@ -266,12 +287,29 @@ mod tests {
             background_color: Some("#102030".into()),
             ..SubtitleStyle::default()
         };
-        let f = build_subtitle_filter_with_options(Path::new("m.mkv"), &SubtitleSource::Embedded { subtitle_index: 0 }, &style, false).unwrap();
+        let f = build_subtitle_filter_with_options(
+            Path::new("m.mkv"),
+            &SubtitleSource::Embedded { subtitle_index: 0 },
+            &style,
+            false,
+        )
+        .unwrap();
         assert!(f.contains("PrimaryColour=&H0000D7FF"), "{f}");
         assert!(f.contains("BorderStyle=3"), "{f}");
-        assert!(f.contains("BackColour=&H00302010"), "{f}");
-        let plain = build_subtitle_filter_with_options(Path::new("m.mkv"), &SubtitleSource::Embedded { subtitle_index: 0 }, &SubtitleStyle::default(), false).unwrap();
-        assert!(plain.contains("BorderStyle=1") && !plain.contains("BackColour"));
+        assert!(f.contains("OutlineColour=&H00302010"), "{f}");
+        assert!(f.contains("Shadow=0"), "{f}");
+        let plain = build_subtitle_filter_with_options(
+            Path::new("m.mkv"),
+            &SubtitleSource::Embedded { subtitle_index: 0 },
+            &SubtitleStyle::default(),
+            false,
+        )
+        .unwrap();
+        assert!(
+            plain.contains("BorderStyle=1")
+                && plain.contains("OutlineColour=&H00000000")
+                && !plain.contains("BackColour")
+        );
     }
 
     #[test]

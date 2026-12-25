@@ -950,3 +950,53 @@ fn subtitle_size_limit_handles_exact_boundary_and_plus_one() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn renders_opaque_background_box_with_user_selected_color() {
+    let dir = temp_test_dir("p32-bg-box");
+    let input = dir.join("base_dark.mp4");
+    generate_dark_video(&input);
+    let font = persian_font_name();
+
+    let srt_path = dir.join("bg_box.srt");
+    fs::write(
+        &srt_path,
+        "1\n00:00:00,100 --> 00:00:01,400\nتست کادر پس‌زمینه رنگی زیرنویس فارسی\n",
+    )
+    .unwrap();
+
+    let out = dir.join("out_red_box.mp4");
+    let state = AppState::default();
+    let req = ConversionRequest {
+        input_path: input.to_string_lossy().to_string(),
+        output_path: out.to_string_lossy().to_string(),
+        subtitle_source: SubtitleSource::External {
+            subtitle_path: srt_path.to_string_lossy().to_string(),
+        },
+        style: SubtitleStyle {
+            font_name: font,
+            font_size: 30,
+            outline: 2,
+            bottom_margin: 36,
+            text_color: Some("#ffffff".to_string()),
+            background_color: Some("#cc0000".to_string()),
+            ..SubtitleStyle::default()
+        },
+        output_settings: OutputSettings::default(),
+        audio_settings: AudioSettings::default(),
+    };
+
+    execute_conversion_with_progress(&state, req, |_| {})
+        .await
+        .expect("opaque background box conversion must succeed");
+
+    let (w, h, rgb) = extract_rgb_frame(&out, "0.75");
+    // Verify red box pixels exist in the bottom half (R > 150, G < 70, B < 70).
+    let red_pixels = count_color_pixels(&rgb, w, h / 2, h, |r, g, b| r > 150 && g < 70 && b < 70);
+    assert!(
+        red_pixels > 1500,
+        "expected red BorderStyle=3 opaque background box pixels (>1500), got {red_pixels}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
