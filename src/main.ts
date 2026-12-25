@@ -288,7 +288,7 @@ app.innerHTML = `
           <aside class="settings-column">
             <section class="panel style-panel">
               <div class="panel-heading"><div class="step-number">05</div><div><h2>ظاهر زیرنویس</h2><p>فونت فارسی، حفظ استایل ASS و تنظیمات رندر</p></div><span class="panel-index">STYLE</span></div>
-              <div class="subtitle-preview"><div class="preview-top"><span>TYPE PREVIEW</span><span class="preview-live"><i></i> SAMPLE</span></div><div class="preview-screen"><div class="film-grain"></div><span id="preview-text">این یک نمونه از زیرنویس فارسی است</span></div><div class="preview-caption">نمونه تایپوگرافی — پیش‌نمایش روی فریم واقعی در Phase 4 اضافه می‌شود.</div></div>
+              <div class="subtitle-preview"><div class="preview-top"><span>TYPE PREVIEW</span><span class="preview-live"><i></i> SAMPLE</span></div><div class="preview-screen"><div class="film-grain"></div><span id="preview-text">این یک نمونه از زیرنویس فارسی است</span></div><div class="preview-caption">پیش‌نمایش ظاهر زیرنویس</div></div>
               <label class="field-label" for="font-name">خانواده فونت (فونت‌های شناسایی‌شده سیستم)</label>
               <select id="font-name" class="select-control"><option selected>در حال شناسایی فونت‌ها…</option></select>
               <div id="font-warning" class="warning-box hidden"></div>
@@ -317,7 +317,7 @@ app.innerHTML = `
         <footer class="page-footer"><span>SUBHARDENER / LOCAL MEDIA TOOL</span><span>ساخته‌شده برای پخش ساده‌تر، روی هر صفحه‌نمایشی.</span></footer>
       </section>
 
-      <section class="page-content secondary-view hidden" id="queue-view"><div class="page-heading"><div><div class="eyebrow">PROCESS MANAGER / 02</div><h1>صف <em>پردازش</em></h1><p>مدیریت تبدیل‌های جاری و بعدی.</p></div></div><div class="panel coming-soon"><span class="coming-mark">≡</span><h2>صف چندفایلی در Phase 5</h2><p>نسخه فعلی یک تبدیل را در هر لحظه اجرا می‌کند. مدیریت صف و پردازش دسته‌ای در Phase 5 پیاده‌سازی می‌شود.</p></div></section>
+      <section class="page-content secondary-view hidden" id="queue-view"><div class="page-heading"><div><div class="eyebrow">PROCESS MANAGER / 02</div><h1>صف <em>پردازش</em></h1><p>مدیریت تبدیل‌های جاری و بعدی.</p></div></div><div class="panel coming-soon"><span class="coming-mark">≡</span><h2>صف پردازش</h2><p>نسخه فعلی یک تبدیل را در هر لحظه اجرا می‌کند. در نسخه فعلی یک تبدیل در هر لحظه اجرا می‌شود.</p></div></section>
       <section class="page-content secondary-view hidden" id="settings-view"><div class="page-heading"><div><div class="eyebrow">APPLICATION / 03</div><h1>تنظیمات <em>برنامه</em></h1><p>وضعیت موتورهای موردنیاز، پشتیبانی فارسی (libass / HarfBuzz / FriBidi) و فونت‌ها.</p></div></div><div class="panel tool-panel"><h2>موتورهای پردازش و پشتیبانی فارسی</h2><div id="tool-details" class="tool-details">در حال بررسی…</div><button class="button button-outline" id="recheck-tools">بررسی دوباره</button></div></section>
       <div class="toast" id="toast" role="status" aria-live="polite"></div>
     </main>
