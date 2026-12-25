@@ -358,14 +358,34 @@ async fn video_without_audio_and_rotated_video_preserve_geometry() {
         .unwrap();
     assert!(gen_base.success());
 
+    // Modern FFmpeg ignores the legacy `rotate` metadata on stream copy and
+    // needs -display_rotation to write display-matrix side data; older
+    // builds only understand the metadata form. Try modern first.
     let gen_status = tool_command("ffmpeg")
-        .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-display_rotation:v",
+            "90",
+            "-i",
+        ])
         .arg(&base)
-        .args(["-c", "copy", "-metadata:s:v:0", "rotate=90"])
+        .args(["-c", "copy"])
         .arg(&input)
         .status()
         .unwrap();
-    assert!(gen_status.success());
+    if !gen_status.success() {
+        let legacy_status = tool_command("ffmpeg")
+            .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+            .arg(&base)
+            .args(["-c", "copy", "-metadata:s:v:0", "rotate=90"])
+            .arg(&input)
+            .status()
+            .unwrap();
+        assert!(legacy_status.success());
+    }
 
     fs::write(&sub, "1\n00:00:00,000 --> 00:00:00,900\nچرخش ۹۰ درجه\n").unwrap();
 
