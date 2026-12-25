@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Multi-file processing queue: add several videos at once (file picker or drag-and-drop), same-basename subtitle auto-matching (`.srt`/`.ass`/`.ssa`/`.vtt`, including `.fa.` variants) with per-job external subtitle override, per-job style/output/audio settings snapshot, sequential execution with per-job status and progress, cancel-current (queue continues), stop-queue, remove/retry, and clear-finished. Outputs are derived next to each source (`<name>-hardsub.<ext>`) and never overwrite existing files. A failed job does not stop the rest of the queue.
+
 ## v1.0.0 — 2026-12-25
 
 First public release. 🦆

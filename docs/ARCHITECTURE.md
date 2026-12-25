@@ -30,6 +30,8 @@
 | `start_conversion` | Validate capabilities/paths/encoding, stage temp files, run FFmpeg, and commit atomically |
 | `cancel_conversion` | Kill the active FFmpeg child process and clean temporary files |
 
+The multi-file queue is frontend orchestration over `start_conversion`: each job snapshots its subtitle source, style, output and audio settings when added, jobs run strictly one at a time, and the backend busy guard, cancellation and non-overwriting output rules are unchanged.
+
 Events:
 
 - `conversion-progress`: percentage, indeterminate flag, out time, speed, and state.

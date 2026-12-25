@@ -33,7 +33,8 @@
 - [x] One-screen RTL Persian UI, dark/light themes, duck branding.
 
 ## Phase 5 — Multi-file queue, history & settings
-- [ ] Real multi-file queue with independent subtitle/style/output settings per job, per-job progress, pause/resume where supported, cancel, remove, and safe sequential execution.
+- [x] Real multi-file queue with independent subtitle/style/output settings snapshot per job, per-job progress, cancel current job, stop queue, remove/retry jobs, clear finished, and safe sequential execution (frontend orchestration over the existing conversion command; same-basename subtitle auto-match, non-overwriting derived output names).
+- [ ] Pause/resume for queue jobs where supported.
 - [ ] Persistent conversion history and application settings stored locally.
 
 ## Phase 6 — FFmpeg bundling & licensing compliance

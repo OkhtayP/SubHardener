@@ -619,3 +619,43 @@ h1 em { color: var(--accent-strong); font-style: normal; }
   border-color: var(--accent);
   background: rgba(245, 166, 35, 0.12);
 }
+
+/* ---------- Multi-file queue (Phase 5) ---------- */
+.nav-badge {
+  margin-right: auto; min-width: 20px; height: 20px; padding: 0 6px;
+  display: grid; place-items: center; border-radius: 999px;
+  background: var(--accent); color: var(--accent-ink);
+  font: 700 10.5px "Consolas", monospace;
+}
+.add-to-queue { width: 100%; min-height: 38px; margin-top: 8px; font-size: 12.5px; }
+.add-to-queue:disabled { opacity: .45; cursor: not-allowed; }
+.queue-panel { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.queue-toolbar { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-bottom: 12px; }
+.queue-toolbar .queue-add { margin-top: 0; }
+.queue-toolbar .queue-start { width: auto; min-height: 38px; padding: 8px 22px; font-size: 13.5px; }
+.queue-toolbar .queue-stop { width: auto; min-height: 38px; margin-top: 0; padding: 8px 16px; }
+.queue-summary { margin-right: auto; color: var(--muted); font-size: 11px; }
+.queue-list { display: grid; gap: 8px; overflow-y: auto; scrollbar-width: thin; min-height: 0; }
+.queue-job {
+  display: flex; align-items: center; gap: 13px;
+  padding: 11px 14px; border-radius: 12px;
+  border: 1px solid var(--line); background: var(--panel-soft);
+}
+.queue-job.status-running { border-color: var(--accent); background: var(--accent-soft); }
+.queue-job.status-done { opacity: .75; }
+.queue-job.status-failed { border-color: var(--danger-line); }
+.queue-job-main { min-width: 0; flex: 1; display: grid; gap: 3px; }
+.queue-job-main strong { font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: right; }
+.queue-job-main small { color: var(--muted); font-size: 10px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.queue-job-output { text-align: right; }
+.queue-job-subtitle.needs-subtitle { color: var(--danger); }
+.queue-job-error { color: var(--danger) !important; white-space: normal !important; line-height: 1.7; }
+.queue-progress { margin-top: 5px; }
+.queue-progress-bar { height: 100%; background: var(--accent); border-radius: 10px; transition: width .2s linear; }
+.queue-progress-bar.indeterminate { animation: indeterminate-slide 1.2s ease-in-out infinite alternate; }
+.queue-status { flex: 0 0 auto; color: var(--text-soft); font-size: 11px; font-weight: 600; white-space: nowrap; }
+.status-done .queue-status { color: var(--green); }
+.status-failed .queue-status, .status-cancelled .queue-status { color: var(--danger); }
+.queue-job-actions { display: flex; align-items: center; gap: 7px; flex: 0 0 auto; }
+.queue-job-actions .button { padding: 6px 11px; font-size: 10.5px; }
+.queue-job-remove { margin-right: 0; }

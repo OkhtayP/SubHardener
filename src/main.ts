@@ -143,6 +143,57 @@ type SubtitleSource =
   | { kind: "embedded"; subtitleIndex: number }
   | { kind: "external"; subtitlePath: string };
 
+type SubtitleStyle = {
+  fontName: string;
+  fontSize: number;
+  outline: number;
+  bottomMargin: number;
+  preserveAssStyle: boolean;
+  textColor: string;
+  backgroundColor: string | null;
+  fontsDir: string | null;
+};
+
+type OutputSettings = {
+  container: OutputContainer;
+  profile: OutputProfile;
+  crf: number;
+  preset: VideoPreset;
+};
+
+type AudioSettings = {
+  selectedAudioIndices: number[] | null;
+  mode: AudioMode;
+  aacBitrateKbps: number | null;
+  stereoDownmix: boolean;
+};
+
+type QueueJobStatus = "queued" | "running" | "done" | "failed" | "cancelled";
+
+type QueueJob = {
+  id: number;
+  inputPath: string;
+  fileName: string;
+  subtitleSource: SubtitleSource | null;
+  subtitleLabel: string;
+  outputPath: string;
+  style: SubtitleStyle;
+  outputSettings: OutputSettings;
+  audioSettings: AudioSettings;
+  status: QueueJobStatus;
+  progress: number;
+  indeterminate: boolean;
+  error: string | null;
+};
+
+const QUEUE_STATUS_LABELS: Record<QueueJobStatus, string> = {
+  queued: "در صف",
+  running: "در حال تبدیل",
+  done: "انجام شد",
+  failed: "ناموفق",
+  cancelled: "لغو شد"
+};
+
 const PROFILE_DESCRIPTIONS: Record<OutputProfile, string> = {
   standard: "تعادل بهینه بین کیفیت، حجم و سرعت (H.264 · CRF 20 · Medium · yuv420p).",
   tvCompatible:
@@ -164,6 +215,12 @@ let selectedProfile: OutputProfile = "standard";
 let persianCaps: PersianRenderingCapabilities | null = null;
 let discoveredFonts: FontDiscoveryResult | null = null;
 let busy = false;
+let queueJobs: QueueJob[] = [];
+let nextQueueJobId = 1;
+let queueRunning = false;
+let queueStopRequested = false;
+let queueCancelCurrentRequested = false;
+let runningQueueJob: QueueJob | null = null;
 let toastTimer: number | null = null;
 let estimateTimer: number | null = null;
 
@@ -188,7 +245,7 @@ app.innerHTML = `
 
       <nav class="nav-list" aria-label="ناوبری اصلی">
         <button class="nav-item active" data-view="convert"><span class="nav-icon">▦</span><span>تبدیل</span></button>
-        <button class="nav-item" data-view="queue"><span class="nav-icon">Aa</span><span>صف پردازش</span></button>
+        <button class="nav-item" data-view="queue"><span class="nav-icon">≡</span><span>صف پردازش</span><span class="nav-badge hidden" id="queue-badge"></span></button>
         <button class="nav-item" data-view="settings"><span class="nav-icon">⚙</span><span>تنظیمات</span></button>
       </nav>
       <div class="sidebar-spacer"></div>
@@ -339,6 +396,7 @@ app.innerHTML = `
               <div class="progress-wrap hidden" id="progress-wrap"><div class="progress-meta"><span id="progress-state">در حال تبدیل…</span><strong id="progress-percent">0%</strong></div><div class="progress-track"><div id="progress-bar"></div></div><div class="progress-speed" id="progress-speed">سرعت: —</div></div>
               <button class="button button-primary" id="convert-button" disabled><span class="button-play">▶</span> شروع تبدیل <span class="button-arrow">←</span></button>
               <button class="button button-cancel hidden" id="cancel-button">لغو تبدیل</button>
+              <button class="button button-outline add-to-queue" id="add-current-to-queue" disabled>＋ افزودن فایل فعلی به صف پردازش</button>
               <div class="run-hint" id="run-hint">برای شروع، فایل ویدئو و زیرنویس را انتخاب کن.</div>
             </section>
           </aside>
@@ -346,7 +404,21 @@ app.innerHTML = `
         <footer class="page-footer"><span>SUBHARDENER / LOCAL MEDIA TOOL</span><span>ساخته‌شده برای پخش ساده‌تر، روی هر صفحه‌نمایشی.</span></footer>
       </section>
 
-      <section class="page-content secondary-view hidden" id="queue-view"><div class="page-heading"><div><div class="eyebrow">PROCESS MANAGER / 02</div><h1>صف <em>پردازش</em></h1><p>مدیریت تبدیل‌های جاری و بعدی.</p></div></div><div class="panel coming-soon"><span class="coming-mark">≡</span><h2>صف پردازش</h2><p>نسخه فعلی یک تبدیل را در هر لحظه اجرا می‌کند. پشتیبانی از صف چندتایی در نسخه‌های بعدی اضافه می‌شود.</p></div></section>
+      <section class="page-content secondary-view hidden" id="queue-view">
+        <div class="page-heading"><div><div class="eyebrow">PROCESS MANAGER / 02</div><h1>صف <em>پردازش</em></h1><p>چند ویدئو را اضافه کن؛ زیرنویس هم‌نام کنار هر ویدئو خودکار پیدا می‌شود و کارها یکی‌یکی با تنظیمات فعلی صفحه تبدیل اجرا می‌شوند. خروجی کنار فایل اصلی و بدون بازنویسی فایل موجود ساخته می‌شود.</p></div></div>
+        <div class="panel queue-panel">
+          <div class="queue-toolbar">
+            <button class="button button-secondary queue-add" id="queue-add-videos">＋ افزودن ویدئوها</button>
+            <button class="button button-primary queue-start" id="queue-start" disabled>▶ شروع صف</button>
+            <button class="button button-outline hidden" id="queue-cancel-current">لغو کار جاری</button>
+            <button class="button button-cancel queue-stop hidden" id="queue-stop">توقف صف</button>
+            <button class="button button-outline" id="queue-clear-finished" disabled>پاک‌کردن تمام‌شده‌ها</button>
+            <span class="queue-summary" id="queue-summary">صف خالی است.</span>
+          </div>
+          <div class="empty-note" id="queue-empty">هنوز کاری در صف نیست. چند ویدئو انتخاب کن یا آن‌ها را روی پنجره برنامه رها کن. برای هر کار می‌توانی زیرنویس جداگانه انتخاب کنی.</div>
+          <div class="queue-list" id="queue-list"></div>
+        </div>
+      </section>
       <section class="page-content secondary-view hidden" id="settings-view"><div class="page-heading"><div><div class="eyebrow">APPLICATION / 03</div><h1>تنظیمات <em>برنامه</em></h1><p>وضعیت موتورهای موردنیاز، پشتیبانی فارسی (libass / HarfBuzz / FriBidi) و فونت‌ها.</p></div></div><div class="panel tool-panel"><h2>موتورهای پردازش و پشتیبانی فارسی</h2><div id="tool-details" class="tool-details">در حال بررسی…</div><button class="button button-outline" id="recheck-tools">بررسی دوباره</button></div></section>
       <div class="toast" id="toast" role="status" aria-live="polite"></div>
       <div class="fs-preview hidden" id="fs-preview" role="dialog" aria-label="پیش‌نمایش تمام‌صفحه زیرنویس">
@@ -419,12 +491,25 @@ function getCurrentOutputSettings() {
   };
 }
 
-function getCurrentAudioSettings() {
+function getCurrentAudioSettings(selected: number[] | null = media ? Array.from(selectedAudioIndices).sort((a, b) => a - b) : null): AudioSettings {
   return {
-    selectedAudioIndices: media ? Array.from(selectedAudioIndices).sort((a, b) => a - b) : null,
+    selectedAudioIndices: selected,
     mode: ($("#audio-mode") as HTMLSelectElement).value as AudioMode,
     aacBitrateKbps: null,
     stereoDownmix: ($("#stereo-downmix") as HTMLInputElement).checked
+  };
+}
+
+function getCurrentStyle(): SubtitleStyle {
+  return {
+    fontName: ($("#font-name") as HTMLSelectElement).value,
+    fontSize: Number(($("#font-size") as HTMLInputElement).value),
+    outline: Number(($("#outline") as HTMLInputElement).value),
+    bottomMargin: Number(($("#margin") as HTMLInputElement).value),
+    preserveAssStyle: ($("#preserve-ass-style") as HTMLInputElement).checked,
+    textColor: ($("#text-color") as HTMLInputElement).value,
+    backgroundColor: ($("#bg-enabled") as HTMLInputElement).checked ? ($("#bg-color") as HTMLInputElement).value : null,
+    fontsDir: discoveredFonts?.bundledFontsDir ?? null
   };
 }
 
@@ -640,6 +725,7 @@ function refreshReadyState() {
   const engineUnsupported = persianCaps?.persianRenderingStatus === "unsupported";
   const ready = !!media && hasSubtitle && !busy && !engineUnsupported;
   $("#convert-button").toggleAttribute("disabled", !ready);
+  $("#add-current-to-queue").toggleAttribute("disabled", !(media && hasSubtitle) || queueRunning);
   $("#run-hint").textContent = engineUnsupported
     ? "پشتیبانی رندر فارسی در FFmpeg/libass ناقص است؛ ابتدا جزئیات را در بخش تنظیمات بررسی کن."
     : !media
@@ -728,9 +814,18 @@ async function selectExternalSubtitle() {
 }
 
 async function handleDroppedPaths(paths: string[]) {
-  if (busy || !paths.length) return;
-  const videoPath = paths.find((p) => VIDEO_EXTENSIONS.has(fileExtension(p)));
-  const subPath = paths.find((p) => SUBTITLE_EXTENSIONS.has(fileExtension(p)));
+  if (!paths.length) return;
+  const videoPaths = paths.filter((p) => VIDEO_EXTENSIONS.has(fileExtension(p)));
+  const subtitlePaths = paths.filter((p) => SUBTITLE_EXTENSIONS.has(fileExtension(p)));
+  const queueViewVisible = !$("#queue-view").classList.contains("hidden");
+  if (videoPaths.length > 1 || (queueViewVisible && videoPaths.length >= 1) || (busy && videoPaths.length >= 1)) {
+    showView("queue");
+    await addVideosToQueue(videoPaths, subtitlePaths);
+    return;
+  }
+  if (busy) return;
+  const videoPath = videoPaths[0];
+  const subPath = subtitlePaths[0];
 
   if (!videoPath && !subPath) {
     toast("فرمت فایل رهاشده پشتیبانی نمی‌شود (ویدیو یا زیرنویس معتبر انتخاب کن).", true);
@@ -782,16 +877,7 @@ async function beginConversion() {
         inputPath: media.path,
         outputPath: destination,
         subtitleSource,
-        style: {
-          fontName: ($("#font-name") as HTMLSelectElement).value,
-          fontSize: Number(($("#font-size") as HTMLInputElement).value),
-          outline: Number(($("#outline") as HTMLInputElement).value),
-          bottomMargin: Number(($("#margin") as HTMLInputElement).value),
-          preserveAssStyle: ($("#preserve-ass-style") as HTMLInputElement).checked,
-          textColor: ($("#text-color") as HTMLInputElement).value,
-          backgroundColor: ($("#bg-enabled") as HTMLInputElement).checked ? ($("#bg-color") as HTMLInputElement).value : null,
-          fontsDir: discoveredFonts?.bundledFontsDir ?? null
-        },
+        style: getCurrentStyle(),
         outputSettings: getCurrentOutputSettings(),
         audioSettings: getCurrentAudioSettings()
       }
@@ -803,8 +889,322 @@ async function beginConversion() {
     busy = false;
     $("#cancel-button").classList.add("hidden");
     $("#convert-button").classList.remove("busy-button");
-    refreshReadyState();
+    renderQueue();
   }
+}
+
+// ---------- Multi-file queue (Phase 5) ----------
+// Frontend orchestration over the existing single-conversion command: the Rust
+// backend still runs one FFmpeg at a time (busy guard), never overwrites an
+// existing output, and emits the same progress/finished events.
+
+const pathDirAndStem = (path: string) => {
+  const sepIndex = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  const dir = sepIndex >= 0 ? path.slice(0, sepIndex + 1) : "";
+  const name = sepIndex >= 0 ? path.slice(sepIndex + 1) : path;
+  const dot = name.lastIndexOf(".");
+  return { dir, stem: dot > 0 ? name.slice(0, dot) : name };
+};
+
+function uniqueQueueOutputPath(inputPath: string, container: OutputContainer): string {
+  const { dir, stem } = pathDirAndStem(inputPath);
+  const taken = new Set(queueJobs.map((job) => job.outputPath.toLowerCase()));
+  let candidate = `${dir}${stem}-hardsub.${container}`;
+  for (let n = 2; taken.has(candidate.toLowerCase()); n++) {
+    candidate = `${dir}${stem}-hardsub-${n}.${container}`;
+  }
+  return candidate;
+}
+
+async function findAutoSubtitle(
+  inputPath: string,
+  info: MediaInfo,
+  droppedSubtitles: string[]
+): Promise<{ source: SubtitleSource | null; label: string }> {
+  const { dir, stem } = pathDirAndStem(inputPath);
+  const stemLower = stem.toLowerCase();
+  const matchesStem = (path: string) => {
+    const subStem = pathDirAndStem(path).stem.toLowerCase();
+    return subStem === stemLower || subStem.startsWith(`${stemLower}.`);
+  };
+  const candidates = [
+    ...droppedSubtitles.filter(matchesStem),
+    ...["srt", "ass", "ssa", "vtt"].flatMap((ext) => [
+      `${dir}${stem}.${ext}`,
+      `${dir}${stem}.fa.${ext}`,
+      `${dir}${stem}.per.${ext}`
+    ])
+  ];
+  for (const candidate of candidates) {
+    try {
+      const check = await invoke<ExternalSubtitleCheck>("inspect_external_subtitle", {
+        subtitlePath: candidate
+      });
+      if (check.supported) {
+        return {
+          source: { kind: "external", subtitlePath: candidate },
+          label: `زیرنویس خارجی: ${baseName(candidate)}`
+        };
+      }
+    } catch {
+      // No same-basename subtitle at this candidate path; try the next one.
+    }
+  }
+  const embedded = info.subtitleStreams.find((track) => track.supported);
+  if (embedded) {
+    const title = embedded.title || embedded.language || `ترک ${embedded.subtitleIndex + 1}`;
+    return {
+      source: { kind: "embedded", subtitleIndex: embedded.subtitleIndex },
+      label: `زیرنویس داخلی: ${title} (${embedded.codec.toUpperCase()})`
+    };
+  }
+  return { source: null, label: "زیرنویسی پیدا نشد — دستی انتخاب کن" };
+}
+
+function enqueueJob(job: Omit<QueueJob, "id" | "status" | "progress" | "indeterminate" | "error">) {
+  queueJobs.push({ ...job, id: nextQueueJobId++, status: "queued", progress: 0, indeterminate: false, error: null });
+}
+
+async function addVideosToQueue(paths: string[], droppedSubtitles: string[] = []) {
+  const videos = paths.filter((path) => VIDEO_EXTENSIONS.has(fileExtension(path)));
+  if (!videos.length) return;
+  let added = 0;
+  let skipped = 0;
+  for (const inputPath of videos) {
+    if (queueJobs.some((job) => job.inputPath === inputPath && (job.status === "queued" || job.status === "running"))) {
+      skipped++;
+      continue;
+    }
+    try {
+      const info = await invoke<MediaInfo>("probe_media", { inputPath });
+      const subtitle = await findAutoSubtitle(inputPath, info, droppedSubtitles);
+      const outputSettings = getCurrentOutputSettings();
+      enqueueJob({
+        inputPath,
+        fileName: info.fileName,
+        subtitleSource: subtitle.source,
+        subtitleLabel: subtitle.label,
+        outputPath: uniqueQueueOutputPath(inputPath, outputSettings.container),
+        style: getCurrentStyle(),
+        outputSettings,
+        audioSettings: getCurrentAudioSettings(info.audioStreams.map((a) => a.audioIndex))
+      });
+      added++;
+    } catch (error) {
+      skipped++;
+      toast(`«${baseName(inputPath)}» به صف اضافه نشد: ${String(error)}`, true);
+    }
+  }
+  renderQueue();
+  if (added) toast(`${added} کار به صف پردازش اضافه شد.${skipped ? ` ${skipped} مورد رد شد.` : ""}`);
+}
+
+async function addCurrentToQueue() {
+  if (!media || queueRunning) return;
+  const subtitleSource: SubtitleSource | null = externalSubtitle
+    ? { kind: "external", subtitlePath: externalSubtitle }
+    : selectedSubtitleIndex !== null
+      ? { kind: "embedded", subtitleIndex: selectedSubtitleIndex }
+      : null;
+  if (!subtitleSource) return;
+  const outputSettings = getCurrentOutputSettings();
+  enqueueJob({
+    inputPath: media.path,
+    fileName: media.fileName,
+    subtitleSource,
+    subtitleLabel: externalSubtitle
+      ? `زیرنویس خارجی: ${baseName(externalSubtitle)}`
+      : `زیرنویس داخلی: ترک ${(selectedSubtitleIndex ?? 0) + 1}`,
+    outputPath: uniqueQueueOutputPath(media.path, outputSettings.container),
+    style: getCurrentStyle(),
+    outputSettings,
+    audioSettings: getCurrentAudioSettings()
+  });
+  renderQueue();
+  toast("فایل فعلی با تنظیمات انتخاب‌شده به صف پردازش اضافه شد.");
+  showView("queue");
+}
+
+async function chooseQueueJobSubtitle(job: QueueJob) {
+  const selected = await open({
+    multiple: false,
+    directory: false,
+    title: `انتخاب زیرنویس برای ${job.fileName}`,
+    filters: [{ name: "Subtitle", extensions: Array.from(SUBTITLE_EXTENSIONS) }]
+  });
+  if (typeof selected !== "string") return;
+  try {
+    const check = await invoke<ExternalSubtitleCheck>("inspect_external_subtitle", { subtitlePath: selected });
+    if (!check.supported) {
+      toast(check.message, true);
+      return;
+    }
+    job.subtitleSource = { kind: "external", subtitlePath: selected };
+    job.subtitleLabel = `زیرنویس خارجی: ${baseName(selected)}`;
+    if (job.status === "failed" || job.status === "cancelled") {
+      job.status = "queued";
+      job.error = null;
+      job.progress = 0;
+    }
+    renderQueue();
+  } catch (error) {
+    toast(String(error), true);
+  }
+}
+
+function renderQueue() {
+  const list = $("#queue-list");
+  const empty = $("#queue-empty");
+  empty.classList.toggle("hidden", queueJobs.length > 0);
+
+  const counts = { queued: 0, running: 0, done: 0, failed: 0, cancelled: 0 };
+  for (const job of queueJobs) counts[job.status]++;
+  $("#queue-summary").textContent = queueJobs.length
+    ? `${counts.queued} در صف · ${counts.running} در حال تبدیل · ${counts.done} انجام‌شده · ${counts.failed + counts.cancelled} ناموفق/لغوشده`
+    : "صف خالی است.";
+
+  const badge = $("#queue-badge");
+  const pending = counts.queued + counts.running;
+  badge.textContent = String(pending);
+  badge.classList.toggle("hidden", pending === 0);
+
+  const engineUnsupported = persianCaps?.persianRenderingStatus === "unsupported";
+  const hasRunnable = queueJobs.some((job) => job.status === "queued" && job.subtitleSource);
+  ($("#queue-start") as HTMLButtonElement).disabled = queueRunning || busy || !hasRunnable || engineUnsupported;
+  $("#queue-start").classList.toggle("hidden", queueRunning);
+  $("#queue-cancel-current").classList.toggle("hidden", !queueRunning);
+  $("#queue-stop").classList.toggle("hidden", !queueRunning);
+  ($("#queue-clear-finished") as HTMLButtonElement).disabled = !queueJobs.some(
+    (job) => job.status === "done" || job.status === "failed" || job.status === "cancelled"
+  );
+
+  list.innerHTML = queueJobs
+    .map((job) => {
+      const percent = job.status === "done" ? 100 : Math.round(job.progress);
+      const showBar = job.status === "running" || job.status === "done";
+      const needsSubtitle = job.status === "queued" && !job.subtitleSource;
+      return `<div class="queue-job status-${job.status}" data-job-id="${job.id}">
+        <div class="queue-job-main">
+          <strong dir="ltr">${escapeHtml(job.fileName)}</strong>
+          <small class="queue-job-subtitle ${needsSubtitle ? "needs-subtitle" : ""}">${escapeHtml(job.subtitleLabel)}</small>
+          <small class="queue-job-output" dir="ltr">خروجی: ${escapeHtml(baseName(job.outputPath))}</small>
+          ${job.error ? `<small class="queue-job-error">${escapeHtml(job.error)}</small>` : ""}
+          ${showBar ? `<div class="progress-track queue-progress"><div class="queue-progress-bar ${job.indeterminate && job.status === "running" ? "indeterminate" : ""}" style="width:${job.indeterminate && job.status === "running" ? 35 : percent}%"></div></div>` : ""}
+        </div>
+        <span class="queue-status">${QUEUE_STATUS_LABELS[job.status]}${job.status === "running" && !job.indeterminate ? ` · ${percent}%` : ""}</span>
+        <div class="queue-job-actions">
+          ${job.status !== "running" && job.status !== "done" ? `<button class="button button-outline queue-job-subtitle-btn" data-queue-subtitle="${job.id}">زیرنویس…</button>` : ""}
+          ${job.status === "failed" || job.status === "cancelled" ? `<button class="button button-outline" data-queue-retry="${job.id}">تلاش دوباره</button>` : ""}
+          ${job.status !== "running" ? `<button class="icon-button queue-job-remove" data-queue-remove="${job.id}" title="حذف از صف">×</button>` : ""}
+        </div>
+      </div>`;
+    })
+    .join("");
+
+  list.querySelectorAll<HTMLButtonElement>("[data-queue-remove]").forEach((button) =>
+    button.addEventListener("click", () => {
+      queueJobs = queueJobs.filter((job) => job.id !== Number(button.dataset.queueRemove));
+      renderQueue();
+    })
+  );
+  list.querySelectorAll<HTMLButtonElement>("[data-queue-retry]").forEach((button) =>
+    button.addEventListener("click", () => {
+      const job = queueJobs.find((item) => item.id === Number(button.dataset.queueRetry));
+      if (job) {
+        job.status = "queued";
+        job.error = null;
+        job.progress = 0;
+        renderQueue();
+      }
+    })
+  );
+  list.querySelectorAll<HTMLButtonElement>("[data-queue-subtitle]").forEach((button) =>
+    button.addEventListener("click", () => {
+      const job = queueJobs.find((item) => item.id === Number(button.dataset.queueSubtitle));
+      if (job) void chooseQueueJobSubtitle(job);
+    })
+  );
+  refreshReadyState();
+}
+
+async function runQueueJob(job: QueueJob) {
+  job.status = "running";
+  job.progress = 0;
+  job.indeterminate = false;
+  job.error = null;
+  runningQueueJob = job;
+  queueCancelCurrentRequested = false;
+  renderQueue();
+
+  // The backend refuses to overwrite an existing output; if the derived name
+  // is taken on disk, step to the next free suffix instead of failing the job.
+  for (let attempt = 0; attempt < 50; attempt++) {
+    try {
+      await invoke("start_conversion", {
+        request: {
+          inputPath: job.inputPath,
+          outputPath: job.outputPath,
+          subtitleSource: job.subtitleSource,
+          style: job.style,
+          outputSettings: job.outputSettings,
+          audioSettings: job.audioSettings
+        }
+      });
+      job.status = "done";
+      job.progress = 100;
+      job.indeterminate = false;
+      break;
+    } catch (error) {
+      const message = String(error);
+      if (!queueCancelCurrentRequested && message.includes("فایل خروجی از قبل وجود دارد")) {
+        const { dir, stem } = pathDirAndStem(job.inputPath);
+        job.outputPath = `${dir}${stem}-hardsub-${attempt + 2}.${job.outputSettings.container}`;
+        renderQueue();
+        continue;
+      }
+      if (queueCancelCurrentRequested || message.includes("لغو")) {
+        job.status = "cancelled";
+      } else {
+        job.status = "failed";
+        job.error = message;
+      }
+      break;
+    }
+  }
+  runningQueueJob = null;
+  renderQueue();
+}
+
+async function startQueue() {
+  if (queueRunning || busy) return;
+  queueRunning = true;
+  queueStopRequested = false;
+  busy = true;
+  renderQueue();
+  try {
+    while (!queueStopRequested) {
+      const next = queueJobs.find((job) => job.status === "queued" && job.subtitleSource);
+      if (!next) break;
+      await runQueueJob(next); // a failed/cancelled job never stops the rest
+    }
+  } finally {
+    queueRunning = false;
+    busy = false;
+    runningQueueJob = null;
+    renderQueue();
+    const done = queueJobs.filter((job) => job.status === "done").length;
+    const failed = queueJobs.filter((job) => job.status === "failed").length;
+    if (done || failed) toast(`صف تمام شد: ${done} انجام‌شده${failed ? `، ${failed} ناموفق` : ""}.`, failed > 0 && done === 0);
+  }
+}
+
+function showView(view: string) {
+  document.querySelectorAll(".nav-item").forEach((item) => {
+    item.classList.toggle("active", (item as HTMLElement).dataset.view === view);
+  });
+  $("#convert-view").classList.toggle("hidden", view !== "convert");
+  $("#queue-view").classList.toggle("hidden", view !== "queue");
+  $("#settings-view").classList.toggle("hidden", view !== "settings");
 }
 
 function updatePreview() {
@@ -981,7 +1381,7 @@ async function refreshTools() {
       <div class="tool-line"><span>وضعیت رندر فارسی</span><strong class="${isConfirmed ? "ok" : isUnsupported ? "bad" : "warn"}">${escapeHtml(caps.summaryFa)}</strong></div>
       ${caps.warningsFa.length ? `<div class="warning-box">${caps.warningsFa.map(escapeHtml).join("<br>")}</div>` : ""}
     `;
-    refreshReadyState();
+    renderQueue();
     if (isUnsupported) toast(caps.summaryFa, true);
   } catch (error) {
     toast(`بررسی موتور ناموفق بود: ${String(error)}`, true);
@@ -1139,15 +1539,44 @@ syncFromFs("#fs-bg-enabled", "#bg-enabled");
 $(".nav-list")
   .querySelectorAll<HTMLButtonElement>(".nav-item")
   .forEach((button) => {
-    button.addEventListener("click", () => {
-      document.querySelectorAll(".nav-item").forEach((item) => item.classList.remove("active"));
-      button.classList.add("active");
-      const view = button.dataset.view;
-      $("#convert-view").classList.toggle("hidden", view !== "convert");
-      $("#queue-view").classList.toggle("hidden", view !== "queue");
-      $("#settings-view").classList.toggle("hidden", view !== "settings");
-    });
+    button.addEventListener("click", () => showView(button.dataset.view ?? "convert"));
   });
+
+$("#add-current-to-queue").addEventListener("click", () => void addCurrentToQueue());
+$("#queue-add-videos").addEventListener("click", async () => {
+  const selected = await open({
+    multiple: true,
+    directory: false,
+    title: "افزودن ویدئوها به صف پردازش",
+    filters: [{ name: "Video", extensions: Array.from(VIDEO_EXTENSIONS) }]
+  });
+  const paths = Array.isArray(selected) ? selected : typeof selected === "string" ? [selected] : [];
+  if (paths.length) await addVideosToQueue(paths);
+});
+$("#queue-start").addEventListener("click", () => void startQueue());
+$("#queue-cancel-current").addEventListener("click", async () => {
+  queueCancelCurrentRequested = true;
+  try {
+    await invoke("cancel_conversion");
+    toast("کار جاری لغو می‌شود و صف با کار بعدی ادامه پیدا می‌کند.");
+  } catch (error) {
+    toast(String(error), true);
+  }
+});
+$("#queue-stop").addEventListener("click", async () => {
+  queueStopRequested = true;
+  queueCancelCurrentRequested = true;
+  try {
+    await invoke("cancel_conversion");
+    toast("صف متوقف می‌شود؛ کارهای باقی‌مانده در صف می‌مانند.");
+  } catch (error) {
+    toast(String(error), true);
+  }
+});
+$("#queue-clear-finished").addEventListener("click", () => {
+  queueJobs = queueJobs.filter((job) => job.status === "queued" || job.status === "running");
+  renderQueue();
+});
 
 void getCurrentWebview()
   .onDragDropEvent((event) => {
@@ -1183,6 +1612,22 @@ void listen<Progress>("conversion-progress", (event) => {
           : "در حال تبدیل ویدئو…";
   }
   $("#progress-speed").textContent = `سرعت پردازش: ${progress.speed}`;
+  if (runningQueueJob) {
+    runningQueueJob.progress = progress.percent;
+    runningQueueJob.indeterminate = progress.indeterminate;
+    const row = document.querySelector(`[data-job-id="${runningQueueJob.id}"]`);
+    const barEl = row?.querySelector<HTMLElement>(".queue-progress-bar");
+    if (barEl) {
+      barEl.classList.toggle("indeterminate", progress.indeterminate);
+      barEl.style.width = progress.indeterminate ? "35%" : `${progress.percent}%`;
+    }
+    const statusEl = row?.querySelector(".queue-status");
+    if (statusEl) {
+      statusEl.textContent = progress.indeterminate
+        ? QUEUE_STATUS_LABELS.running
+        : `${QUEUE_STATUS_LABELS.running} · ${Math.round(progress.percent)}%`;
+    }
+  }
 });
 
 void listen<{ state: string; outputPath: string }>("conversion-finished", (event) => {
@@ -1199,6 +1644,7 @@ void listen<{ state: string; outputPath: string }>("conversion-finished", (event
   }
 });
 
+renderQueue();
 void refreshFonts();
 void refreshTools();
 updateStyleModeHint();
