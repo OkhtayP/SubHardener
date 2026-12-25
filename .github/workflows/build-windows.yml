@@ -3,6 +3,9 @@ name: Build Windows installer
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   installer:
     runs-on: windows-latest
@@ -50,19 +53,25 @@ jobs:
             if ($tool.Length -lt 5MB) { throw "$($tool.FullName) is only $($tool.Length) bytes; looks like a shim, not the real binary" }
             Copy-Item $tool.FullName (Join-Path $dest $tool.Name) -Force
           }
-          # Ship any DLLs the binaries sit next to, plus FFmpeg's license.
+          # Ship any DLLs the binaries sit next to, plus FFmpeg's license files.
           Get-ChildItem $ffmpeg.DirectoryName -Filter *.dll -ErrorAction SilentlyContinue |
             ForEach-Object { Copy-Item $_.FullName $dest -Force }
-          $license = Get-ChildItem $pkgRoot -Recurse -Include LICENSE*, COPYING* -File |
-            Select-Object -First 1
-          if ($license) { Copy-Item $license.FullName (Join-Path $dest 'FFMPEG-LICENSE.txt') -Force }
+          $licenses = @(Get-ChildItem $pkgRoot -Recurse -Include LICENSE*, COPYING* -File)
+          if ($licenses.Count -eq 0) { throw "No FFmpeg license file found under $pkgRoot; cannot ship GPL binary without license text" }
+          Copy-Item $licenses[0].FullName (Join-Path $dest 'FFMPEG-LICENSE.txt') -Force
+          for ($i = 1; $i -lt $licenses.Count; $i++) {
+            Copy-Item $licenses[$i].FullName (Join-Path $dest ("FFMPEG-LICENSE-" + $i + "-" + $licenses[$i].Name)) -Force
+          }
           Get-ChildItem $dest | Format-Table Name, Length
           & (Join-Path $dest 'ffmpeg.exe') -version | Select-Object -First 1
           $filters = (& (Join-Path $dest 'ffmpeg.exe') -hide_banner -filters) -join "`n"
           if ($filters -notmatch '\bsubtitles\b') { throw 'Bundled FFmpeg lacks the subtitles (libass) filter' }
+          $encoders = (& (Join-Path $dest 'ffmpeg.exe') -hide_banner -encoders) -join "`n"
+          if ($encoders -notmatch '\blibx264\b') { throw 'Bundled FFmpeg lacks libx264' }
+          if ($encoders -notmatch '\baac\b') { throw 'Bundled FFmpeg lacks aac encoder' }
       - run: npm ci
       - run: npm run build
-      - run: cargo test --locked
+      - run: cargo test
         working-directory: src-tauri
       - run: npm run tauri build
       - uses: actions/upload-artifact@v7

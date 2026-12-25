@@ -3,6 +3,9 @@ name: Build Windows installer (lite)
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   installer:
     runs-on: windows-latest
@@ -32,20 +35,25 @@ jobs:
           Copy-Item (Join-Path $bin.FullName 'ffmpeg.exe') $dest -Force
           Copy-Item (Join-Path $bin.FullName 'ffprobe.exe') $dest -Force
           Get-ChildItem $bin.FullName -Filter *.dll | ForEach-Object { Copy-Item $_.FullName $dest -Force }
-          $license = Get-ChildItem ffmpeg-lite -Recurse -Include LICENSE*, COPYING* -File | Select-Object -First 1
-          if ($license) { Copy-Item $license.FullName (Join-Path $dest 'FFMPEG-LICENSE.txt') -Force }
+          $licenses = @(Get-ChildItem ffmpeg-lite -Recurse -Include LICENSE*, COPYING* -File)
+          if ($licenses.Count -eq 0) { throw 'No FFmpeg license file found in lite archive; cannot ship GPL binary without license text' }
+          Copy-Item $licenses[0].FullName (Join-Path $dest 'FFMPEG-LICENSE.txt') -Force
+          for ($i = 1; $i -lt $licenses.Count; $i++) {
+            Copy-Item $licenses[$i].FullName (Join-Path $dest ("FFMPEG-LICENSE-" + $i + "-" + $licenses[$i].Name)) -Force
+          }
           Get-ChildItem $dest | Format-Table Name, Length
           & (Join-Path $dest 'ffmpeg.exe') -version | Select-Object -First 1
           $filters = (& (Join-Path $dest 'ffmpeg.exe') -hide_banner -filters) -join "`n"
           if ($filters -notmatch '\bsubtitles\b') { throw 'Bundled FFmpeg lacks the subtitles (libass) filter' }
           $encoders = (& (Join-Path $dest 'ffmpeg.exe') -hide_banner -encoders) -join "`n"
           if ($encoders -notmatch '\blibx264\b') { throw 'Bundled FFmpeg lacks libx264' }
+          if ($encoders -notmatch '\baac\b') { throw 'Bundled FFmpeg lacks aac encoder' }
           (Resolve-Path $dest).Path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - run: npm ci
       - run: npm run build
       - run: cargo test
         working-directory: src-tauri
-      - run: npm run tauri build
+      - run: npm run tauri build -- --bundles nsis
       - uses: actions/upload-artifact@v7
         with:
           name: SubHardener-windows-lite
