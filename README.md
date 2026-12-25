@@ -2,8 +2,6 @@
 
 ![SubHardener — the duck who burns Persian subtitles properly](docs/banner.gif)
 
-<img src="src/assets/logo.webp" width="120" alt="SubHardener duck logo" />
-
 # SubHardener 🦆🎬
 
 ### Persian subtitles, burned in properly. No broken letters. No reversed punctuation. No drama.
@@ -16,7 +14,7 @@
 [![Lite size](https://img.shields.io/badge/lite-~25%20MB-2ea44f?style=flat-square)](#download)
 [![Offline](https://img.shields.io/badge/100%25-offline-6f42c1?style=flat-square)](#features)
 
-**[فارسی 🇮🇷](README.fa.md)** · [Download](#download) · [Features](#features) · [Build from source](#build-from-source)
+**[فارسی 🇮🇷](README.fa.md)** · [Download](#download) · [Features](#features) · [Screenshots](#screenshots) · [Install](#install) · [Build from source](#build-from-source)
 
 </div>
 
@@ -81,8 +79,12 @@ Prerequisites: Rust stable (1.94+), Node.js LTS, MSVC C++ Build Tools + Windows 
 
 ```powershell
 npm install
-npm run tauri dev     # develop
-npm run tauri build   # NSIS + MSI installers in src-tauri/target/release/bundle/
+
+# develop
+npm run tauri dev
+
+# NSIS + MSI installers in src-tauri/target/release/bundle/
+npm run tauri build
 ```
 
 CI (`.github/workflows/`) runs the Rust test suite on Windows + Ubuntu and builds both installer editions; pushing a `v*` tag builds Lite + Full and publishes a GitHub Release with checksums.
