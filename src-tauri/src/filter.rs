@@ -44,7 +44,7 @@ pub fn build_subtitle_filter_with_options(
     if let Some(index) = subtitle_index {
         filter.push_str(&format!(":si={index}"));
     } else {
-        filter.push_str(":charenc=UTF-8");
+        filter.push_str("");
     }
 
     if let Some(ref raw_fonts_dir) = style.fonts_dir

@@ -314,7 +314,7 @@ fn run_libass_runtime_probe(ffmpeg_bin: &Path) -> ParsedLibassProbe {
     }
 
     let filter = match escape_filter_path(&temp_srt) {
-        Ok(escaped) => format!("subtitles=filename='{escaped}':charenc=UTF-8"),
+        Ok(escaped) => format!("subtitles=filename='{escaped}'"),
         Err(_) => {
             let _ = fs::remove_file(&temp_srt);
             return ParsedLibassProbe::default();
