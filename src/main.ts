@@ -160,6 +160,15 @@ let persianCaps: PersianRenderingCapabilities | null = null;
 let discoveredFonts: FontDiscoveryResult | null = null;
 let busy = false;
 
+const savedTheme = (() => {
+  try {
+    return localStorage.getItem("subhardener-theme");
+  } catch {
+    return null;
+  }
+})();
+document.documentElement.dataset.theme = savedTheme === "light" ? "light" : "dark";
+
 const app = document.querySelector<HTMLDivElement>("#app")!;
 
 app.innerHTML = `
@@ -176,6 +185,7 @@ app.innerHTML = `
         <button class="nav-item" data-view="settings"><span class="nav-icon">⚙</span><span>تنظیمات</span></button>
       </nav>
       <div class="sidebar-spacer"></div>
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-label="تغییر حالت روشن و تیره"><span class="theme-toggle-icon">☀</span><span class="theme-toggle-label">حالت روشن</span></button>
       <div class="privacy-card"><span class="privacy-dot"></span><div><strong>پردازش محلی</strong><small>فایل‌ها از دستگاه خارج نمی‌شوند</small></div><span class="lock-icon">⌑</span></div>
       <div class="sidebar-footer"><span>نسخه ۱.۰.۰</span><span class="version-dot"></span></div>
     </aside>
@@ -825,6 +835,25 @@ async function refreshTools() {
     toast(`بررسی موتور ناموفق بود: ${String(error)}`, true);
   }
 }
+
+const syncThemeToggle = () => {
+  const isLight = document.documentElement.dataset.theme === "light";
+  const toggle = $("#theme-toggle");
+  toggle.querySelector(".theme-toggle-icon")!.textContent = isLight ? "☾" : "☀";
+  toggle.querySelector(".theme-toggle-label")!.textContent = isLight ? "حالت تیره" : "حالت روشن";
+  toggle.setAttribute("aria-pressed", String(isLight));
+};
+syncThemeToggle();
+$("#theme-toggle").addEventListener("click", () => {
+  const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+  document.documentElement.dataset.theme = next;
+  try {
+    localStorage.setItem("subhardener-theme", next);
+  } catch {
+    // Theme still applies for this session if storage is unavailable.
+  }
+  syncThemeToggle();
+});
 
 $("#choose-video").addEventListener("click", () => void selectVideo());
 $("#choose-subtitle").addEventListener("click", () => void selectExternalSubtitle());
