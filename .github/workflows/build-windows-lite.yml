@@ -1,0 +1,74 @@
+name: Build Windows installer (lite)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Install FFmpeg
+        run: |
+          choco install ffmpeg --no-progress
+          echo "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Verify FFmpeg and FFprobe
+        run: |
+          ffmpeg -version
+          ffprobe -version
+      - name: Bundle FFmpeg into installer resources
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = 'src-tauri/resources/ffmpeg'
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          # Chocolatey puts small shim executables in its bin folder; the
+          # installer must ship the real binaries from the package folder,
+          # otherwise the bundled copy would point at a path that only
+          # exists on the build machine.
+          $pkgRoot = 'C:\ProgramData\chocolatey\lib\ffmpeg'
+          $ffmpeg = Get-ChildItem $pkgRoot -Recurse -Filter ffmpeg.exe |
+            Sort-Object Length -Descending | Select-Object -First 1
+          if (-not $ffmpeg) { throw "Real ffmpeg.exe not found under $pkgRoot" }
+          $ffprobe = Get-ChildItem $ffmpeg.DirectoryName -Filter ffprobe.exe |
+            Select-Object -First 1
+          if (-not $ffprobe) {
+            $ffprobe = Get-ChildItem $pkgRoot -Recurse -Filter ffprobe.exe |
+              Sort-Object Length -Descending | Select-Object -First 1
+          }
+          if (-not $ffprobe) { throw "Real ffprobe.exe not found under $pkgRoot" }
+          foreach ($tool in @($ffmpeg, $ffprobe)) {
+            if ($tool.Length -lt 5MB) { throw "$($tool.FullName) is only $($tool.Length) bytes; looks like a shim, not the real binary" }
+            Copy-Item $tool.FullName (Join-Path $dest $tool.Name) -Force
+          }
+          # Ship any DLLs the binaries sit next to, plus FFmpeg's license.
+          Get-ChildItem $ffmpeg.DirectoryName -Filter *.dll -ErrorAction SilentlyContinue |
+            ForEach-Object { Copy-Item $_.FullName $dest -Force }
+          $license = Get-ChildItem $pkgRoot -Recurse -Include LICENSE*, COPYING* -File |
+            Select-Object -First 1
+          if ($license) { Copy-Item $license.FullName (Join-Path $dest 'FFMPEG-LICENSE.txt') -Force }
+          Get-ChildItem $dest | Format-Table Name, Length
+          & (Join-Path $dest 'ffmpeg.exe') -version | Select-Object -First 1
+          $filters = (& (Join-Path $dest 'ffmpeg.exe') -hide_banner -filters) -join "`n"
+          if ($filters -notmatch '\bsubtitles\b') { throw 'Bundled FFmpeg lacks the subtitles (libass) filter' }
+      - run: npm ci
+      - run: npm run build
+      - run: cargo test --locked
+        working-directory: src-tauri
+      - run: npm run tauri build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SubHardener-windows-lite
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
