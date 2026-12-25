@@ -1,5 +1,6 @@
 pub mod capabilities;
 pub mod commands;
+pub mod encoder;
 pub mod engine;
 pub mod errors;
 pub mod filter;

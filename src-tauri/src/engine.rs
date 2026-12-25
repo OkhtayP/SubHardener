@@ -1,4 +1,5 @@
 use crate::capabilities::{PersianRenderingCapabilities, inspect_persian_capabilities};
+use crate::encoder::select_video_encoder;
 use crate::errors::classify_ffmpeg_error;
 use crate::filter::build_subtitle_filter_with_options;
 use crate::fonts::find_portable_fonts_dir;
@@ -11,7 +12,9 @@ use crate::models::{
     ConversionFinished, ConversionProgress, ConversionRequest, MediaInfo, OutputContainer,
     SubtitleSource,
 };
-use crate::profiles::{ResolvedEncodingPlan, resolve_encoding_plan};
+use crate::profiles::{
+    ResolvedEncodingPlan, VideoEncoder, append_video_encoder_args, resolve_encoding_plan,
+};
 use crate::subtitle_encoding::{StagedSubtitle, prepare_working_subtitle};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -387,7 +390,26 @@ where
         request.style.fonts_dir = Some(portable_fonts.to_string_lossy().to_string());
     }
 
-    let plan = resolve_encoding_plan(&media, &request.output_settings, &request.audio_settings)?;
+    let mut plan =
+        resolve_encoding_plan(&media, &request.output_settings, &request.audio_settings)?;
+
+    // Pick a GPU encoder only if it is compiled into this FFmpeg AND a real
+    // probe encode at the source resolution succeeds; otherwise libx264.
+    // Probing spawns short FFmpeg processes, so keep it off the async runtime.
+    {
+        let ffmpeg_for_probe = ffmpeg_bin.clone();
+        let plan_for_probe = plan.clone();
+        let media_for_probe = media.clone();
+        plan.encoder = tokio::task::spawn_blocking(move || {
+            select_video_encoder(&ffmpeg_for_probe, &plan_for_probe, &media_for_probe)
+        })
+        .await
+        .unwrap_or(VideoEncoder::Software);
+    }
+    if state.cancel_requested.load(Ordering::SeqCst) {
+        clear_active_temps(state);
+        return Err("تبدیل توسط کاربر لغو شد.".to_string());
+    }
     let out_for_space = output.clone();
     let media_size = media.size_bytes;
     tokio::task::spawn_blocking(move || check_destination_disk_space(&out_for_space, media_size))
@@ -471,9 +493,11 @@ where
         tokio::spawn(async move { read_async_bounded_tail(stderr, MAX_FFMPEG_STDERR_BYTES).await });
 
     let indeterminate = !media.duration_known || media.duration_seconds <= 0.0;
+    let encoder_label = plan.encoder.label().to_string();
     let mut lines = BufReader::new(stdout).lines();
     let mut speed = "—".to_string();
     let mut last_out_seconds = 0.0;
+    let mut last_progress_emit: Option<Instant> = None;
     let mut read_error: Option<String> = None;
 
     loop {
@@ -490,13 +514,22 @@ where
                     } else {
                         ((seconds / media.duration_seconds) * 100.0).clamp(0.0, 99.5)
                     };
-                    on_progress(ConversionProgress {
-                        percent,
-                        indeterminate,
-                        out_time_seconds: seconds,
-                        speed: speed.clone(),
-                        state: "running".to_string(),
-                    });
+                    // FFmpeg can report progress many times per second; the UI
+                    // only needs ~4 updates/s. Terminal states are never throttled.
+                    let now = Instant::now();
+                    let due = last_progress_emit
+                        .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(250));
+                    if due {
+                        last_progress_emit = Some(now);
+                        on_progress(ConversionProgress {
+                            percent,
+                            indeterminate,
+                            out_time_seconds: seconds,
+                            speed: speed.clone(),
+                            encoder: encoder_label.clone(),
+                            state: "running".to_string(),
+                        });
+                    }
                 }
                 if line.trim() == "progress=end" {
                     on_progress(ConversionProgress {
@@ -504,6 +537,7 @@ where
                         indeterminate: false,
                         out_time_seconds: last_out_seconds,
                         speed: speed.clone(),
+                        encoder: encoder_label.clone(),
                         state: "finishing".to_string(),
                     });
                 }
@@ -581,6 +615,7 @@ where
             last_out_seconds
         },
         speed,
+        encoder: encoder_label,
         state: "completed".to_string(),
     });
     Ok(())
@@ -606,14 +641,23 @@ pub fn build_ffmpeg_args_with_video_stream(
         Some(idx) => format!("0:{idx}"),
         None => "0:v:0".to_string(),
     };
-    let mut args: Vec<String> = vec![
-        "-hide_banner".into(),
-        "-y".into(), // Writes strictly to our newly reserved unique temp file.
+    let mut args: Vec<String> = vec!["-hide_banner".into(), "-y".into()];
+    if plan.encoder == VideoEncoder::Qsv {
+        // Quick Sync needs an explicit hardware device before the input so
+        // system-memory NV12 frames can be uploaded to the GPU.
+        args.extend([
+            "-init_hw_device".into(),
+            "qsv=hw".into(),
+            "-filter_hw_device".into(),
+            "hw".into(),
+        ]);
+    }
+    args.extend([
         "-i".into(),
         input.to_string_lossy().to_string(),
         "-map".into(),
         video_map,
-    ];
+    ]);
 
     for audio in &plan.audio_plans {
         args.push("-map".into());
@@ -627,17 +671,8 @@ pub fn build_ffmpeg_args_with_video_stream(
         "0".into(),
         "-vf".into(),
         subtitle_filter.to_string(),
-        "-c:v".into(),
-        "libx264".into(),
-        "-profile:v".into(),
-        plan.h264_profile.to_string(),
-        "-preset".into(),
-        plan.preset.as_ffmpeg_str().to_string(),
-        "-crf".into(),
-        plan.crf.to_string(),
-        "-pix_fmt".into(),
-        "yuv420p".into(),
     ]);
+    append_video_encoder_args(&mut args, plan);
 
     if let Some(level) = plan.h264_level {
         args.extend(["-level:v".into(), level.to_string()]);
@@ -675,6 +710,9 @@ pub fn build_ffmpeg_args_with_video_stream(
     }
 
     args.extend([
+        // Cap progress reporting at 2/s at the source; the UI throttles further.
+        "-stats_period".into(),
+        "0.5".into(),
         "-progress".into(),
         "pipe:1".into(),
         "-nostats".into(),
@@ -730,6 +768,60 @@ mod tests {
         assert_eq!(parse_progress_microseconds("out_time_ms=N/A"), None);
         assert_eq!(parse_progress_microseconds("out_time_us=-5"), None);
         assert_eq!(parse_progress_microseconds("speed=1.2x"), None);
+    }
+
+    #[test]
+    fn ffmpeg_args_use_selected_encoder_and_cap_progress_rate() {
+        use crate::models::{AudioSettings, MediaInfo, OutputSettings};
+        use crate::profiles::resolve_encoding_plan;
+
+        let media = MediaInfo {
+            path: "in.mkv".into(),
+            file_name: "in.mkv".into(),
+            format_name: "matroska".into(),
+            duration_seconds: 60.0,
+            duration_known: true,
+            size_bytes: None,
+            bit_rate: None,
+            video_codec: Some("h264".into()),
+            video_global_index: Some(0),
+            width: Some(1920),
+            height: Some(1080),
+            fps: Some(24.0),
+            sample_aspect_ratio: None,
+            display_aspect_ratio: None,
+            rotation: 0,
+            audio_streams: vec![],
+            subtitle_streams: vec![],
+        };
+        let mut plan = resolve_encoding_plan(
+            &media,
+            &OutputSettings::default(),
+            &AudioSettings::default(),
+        )
+        .unwrap();
+
+        let args = build_ffmpeg_args(
+            Path::new("in.mkv"),
+            Path::new("out.mp4"),
+            "subtitles=filename='sub.srt'",
+            &plan,
+        );
+        assert!(args.windows(2).any(|w| w == ["-c:v", "libx264"]));
+        assert!(args.windows(2).any(|w| w == ["-stats_period", "0.5"]));
+        assert!(!args.iter().any(|a| a == "-init_hw_device"));
+
+        plan.encoder = VideoEncoder::Qsv;
+        let args = build_ffmpeg_args(
+            Path::new("in.mkv"),
+            Path::new("out.mp4"),
+            "subtitles=filename='sub.srt'",
+            &plan,
+        );
+        let init_pos = args.iter().position(|a| a == "-init_hw_device").unwrap();
+        let input_pos = args.iter().position(|a| a == "-i").unwrap();
+        assert!(init_pos < input_pos, "QSV device must init before input");
+        assert!(args.windows(2).any(|w| w == ["-c:v", "h264_qsv"]));
     }
 
     #[tokio::test]

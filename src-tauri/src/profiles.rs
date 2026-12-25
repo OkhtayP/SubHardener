@@ -1,7 +1,146 @@
 use crate::models::{
-    AudioMode, AudioSettings, AudioStream, MediaInfo, OutputContainer, OutputProfile,
+    AudioMode, AudioSettings, AudioStream, EncoderMode, MediaInfo, OutputContainer, OutputProfile,
     OutputSettings, SizeEstimate, VideoPreset,
 };
+
+/// Concrete H.264 encoder chosen for a conversion. `Software` is libx264;
+/// the rest are GPU encoders that must be probed at runtime (see `encoder.rs`)
+/// because being compiled into FFmpeg does not mean the hardware/driver works.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum VideoEncoder {
+    #[default]
+    Software,
+    Nvenc,
+    Qsv,
+    Amf,
+}
+
+impl VideoEncoder {
+    pub fn ffmpeg_name(self) -> &'static str {
+        match self {
+            Self::Software => "libx264",
+            Self::Nvenc => "h264_nvenc",
+            Self::Qsv => "h264_qsv",
+            Self::Amf => "h264_amf",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Software => "libx264 (CPU)",
+            Self::Nvenc => "NVENC (GPU)",
+            Self::Qsv => "Quick Sync (GPU)",
+            Self::Amf => "AMF (GPU)",
+        }
+    }
+
+    pub fn is_hardware(self) -> bool {
+        self != Self::Software
+    }
+
+    /// Pixel format fed to the encoder. QSV only accepts NV12 (or QSV surfaces);
+    /// the others take the yuv420p frames the subtitle filter produces.
+    pub fn pixel_format(self) -> &'static str {
+        match self {
+            Self::Qsv => "nv12",
+            _ => "yuv420p",
+        }
+    }
+}
+
+/// Appends the video-encoder arguments for `plan.encoder`.
+///
+/// Quality mapping is deliberately conservative so switching to a GPU encoder
+/// does not silently drop quality versus the x264 CRF the user picked: the
+/// same numeric value is used as NVENC CQ / QSV global quality / AMF QP,
+/// which typically spends *more* bitrate than x264 at that CRF.
+pub fn append_video_encoder_args(args: &mut Vec<String>, plan: &ResolvedEncodingPlan) {
+    args.extend([
+        "-c:v".into(),
+        plan.encoder.ffmpeg_name().into(),
+        "-profile:v".into(),
+        plan.h264_profile.to_string(),
+    ]);
+    match plan.encoder {
+        VideoEncoder::Software => {
+            args.extend([
+                "-preset".into(),
+                plan.preset.as_ffmpeg_str().to_string(),
+                "-crf".into(),
+                plan.crf.to_string(),
+            ]);
+        }
+        VideoEncoder::Nvenc => {
+            let preset = match plan.preset {
+                VideoPreset::Ultrafast | VideoPreset::Superfast => "p2",
+                VideoPreset::Veryfast | VideoPreset::Faster => "p4",
+                VideoPreset::Fast | VideoPreset::Medium => "p5",
+                VideoPreset::Slow | VideoPreset::Slower | VideoPreset::Veryslow => "p7",
+            };
+            args.extend([
+                "-preset".into(),
+                preset.into(),
+                "-tune".into(),
+                "hq".into(),
+                "-rc".into(),
+                "vbr".into(),
+                "-cq".into(),
+                plan.crf.to_string(),
+                "-b:v".into(),
+                "0".into(),
+                "-spatial-aq".into(),
+                "1".into(),
+            ]);
+        }
+        VideoEncoder::Qsv => {
+            let preset = match plan.preset {
+                VideoPreset::Ultrafast | VideoPreset::Superfast | VideoPreset::Veryfast => {
+                    "veryfast"
+                }
+                VideoPreset::Faster => "faster",
+                VideoPreset::Fast => "fast",
+                VideoPreset::Medium => "medium",
+                VideoPreset::Slow => "slow",
+                VideoPreset::Slower => "slower",
+                VideoPreset::Veryslow => "veryslow",
+            };
+            args.extend([
+                "-preset".into(),
+                preset.into(),
+                "-global_quality".into(),
+                plan.crf.to_string(),
+                "-look_ahead".into(),
+                "1".into(),
+            ]);
+        }
+        VideoEncoder::Amf => {
+            let quality = match plan.preset {
+                VideoPreset::Ultrafast
+                | VideoPreset::Superfast
+                | VideoPreset::Veryfast
+                | VideoPreset::Faster => "speed",
+                VideoPreset::Fast | VideoPreset::Medium => "balanced",
+                VideoPreset::Slow | VideoPreset::Slower | VideoPreset::Veryslow => "quality",
+            };
+            args.extend([
+                "-usage".into(),
+                "transcoding".into(),
+                "-quality".into(),
+                quality.into(),
+                "-rc".into(),
+                "cqp".into(),
+                "-qp_i".into(),
+                plan.crf.to_string(),
+                "-qp_p".into(),
+                plan.crf.saturating_add(2).min(51).to_string(),
+                "-qp_b".into(),
+                plan.crf.saturating_add(4).min(51).to_string(),
+            ]);
+        }
+    }
+    args.extend(["-pix_fmt".into(), plan.encoder.pixel_format().into()]);
+}
+
 
 #[derive(Debug, Clone)]
 pub struct ResolvedAudioPlan {
@@ -21,6 +160,10 @@ pub struct ResolvedEncodingPlan {
     pub h264_level: Option<&'static str>,
     pub maxrate_kbps: Option<u32>,
     pub bufsize_kbps: Option<u32>,
+    pub encoder_mode: EncoderMode,
+    /// Concrete encoder; starts as software and is upgraded by the runtime
+    /// hardware probe in `encoder.rs` when a GPU encoder actually works.
+    pub encoder: VideoEncoder,
     pub audio_plans: Vec<ResolvedAudioPlan>,
 }
 
@@ -164,7 +307,7 @@ pub fn resolve_encoding_plan(
     let (crf, preset, h264_profile, h264_level, maxrate_kbps, bufsize_kbps) = match output_settings
         .profile
     {
-        OutputProfile::Standard => (20, VideoPreset::Medium, "high", None, None, None),
+        OutputProfile::Standard => (20, VideoPreset::Veryfast, "high", None, None, None),
         OutputProfile::TvCompatible => {
             let level = compute_h264_level(media.width, media.height, media.fps)?;
             // Legacy / hardware TV H.264 Main decoders do not support Level 6.x (8K).
@@ -182,7 +325,7 @@ pub fn resolve_encoding_plan(
             };
             (
                 21,
-                VideoPreset::Medium,
+                VideoPreset::Faster,
                 "main",
                 Some(level),
                 Some(maxrate),
@@ -289,6 +432,8 @@ pub fn resolve_encoding_plan(
         h264_level,
         maxrate_kbps,
         bufsize_kbps,
+        encoder_mode: output_settings.encoder_mode,
+        encoder: VideoEncoder::Software,
         audio_plans,
     })
 }
@@ -538,6 +683,72 @@ mod tests {
             ..Default::default()
         };
         assert!(resolve_encoding_plan(&media, &bad, &AudioSettings::default()).is_err());
+    }
+
+    #[test]
+    fn default_profiles_use_fast_presets_at_same_crf() {
+        // Regression guard for the "processing is very slow" report: Standard
+        // and TV Compatible must not go back to x264 medium.
+        let media = sample_media(1920, 1080, 24.0, &[("aac", 2)]);
+        let standard = resolve_encoding_plan(
+            &media,
+            &OutputSettings::default(),
+            &AudioSettings::default(),
+        )
+        .unwrap();
+        assert_eq!(standard.preset, VideoPreset::Veryfast);
+        assert_eq!(standard.crf, 20);
+        assert_eq!(standard.encoder, VideoEncoder::Software);
+
+        let tv = resolve_encoding_plan(
+            &media,
+            &OutputSettings {
+                profile: OutputProfile::TvCompatible,
+                ..Default::default()
+            },
+            &AudioSettings::default(),
+        )
+        .unwrap();
+        assert_eq!(tv.preset, VideoPreset::Faster);
+        assert_eq!(tv.crf, 21);
+    }
+
+    #[test]
+    fn encoder_args_map_quality_conservatively_per_encoder() {
+        let media = sample_media(1920, 1080, 24.0, &[]);
+        let mut plan = resolve_encoding_plan(
+            &media,
+            &OutputSettings::default(),
+            &AudioSettings::default(),
+        )
+        .unwrap();
+
+        let mut args = Vec::new();
+        append_video_encoder_args(&mut args, &plan);
+        assert!(args.windows(2).any(|w| w == ["-c:v", "libx264"]));
+        assert!(args.windows(2).any(|w| w == ["-preset", "veryfast"]));
+        assert!(args.windows(2).any(|w| w == ["-crf", "20"]));
+
+        plan.encoder = VideoEncoder::Nvenc;
+        let mut args = Vec::new();
+        append_video_encoder_args(&mut args, &plan);
+        assert!(args.windows(2).any(|w| w == ["-c:v", "h264_nvenc"]));
+        assert!(args.windows(2).any(|w| w == ["-cq", "20"]));
+        assert!(!args.iter().any(|a| a == "-crf"));
+
+        plan.encoder = VideoEncoder::Qsv;
+        let mut args = Vec::new();
+        append_video_encoder_args(&mut args, &plan);
+        assert!(args.windows(2).any(|w| w == ["-c:v", "h264_qsv"]));
+        assert!(args.windows(2).any(|w| w == ["-global_quality", "20"]));
+        assert!(args.windows(2).any(|w| w == ["-pix_fmt", "nv12"]));
+
+        plan.encoder = VideoEncoder::Amf;
+        let mut args = Vec::new();
+        append_video_encoder_args(&mut args, &plan);
+        assert!(args.windows(2).any(|w| w == ["-c:v", "h264_amf"]));
+        assert!(args.windows(2).any(|w| w == ["-qp_i", "20"]));
+        assert!(args.windows(2).any(|w| w == ["-qp_p", "22"]));
     }
 
     #[test]

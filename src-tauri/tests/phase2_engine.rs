@@ -289,6 +289,7 @@ async fn mkv_multi_audio_preservation_and_selective_mapping() {
             profile: OutputProfile::Custom,
             crf: 22,
             preset: VideoPreset::Fast,
+            ..Default::default()
         },
         audio_settings: AudioSettings {
             selected_audio_indices: Some(vec![1]),
@@ -503,6 +504,7 @@ async fn active_conversion_cancellation_terminates_ffmpeg_and_cleans_temp() {
             profile: OutputProfile::Custom,
             crf: 18,
             preset: VideoPreset::Slower,
+            ..Default::default()
         },
         audio_settings: AudioSettings::default(),
     };

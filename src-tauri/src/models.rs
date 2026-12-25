@@ -116,15 +116,15 @@ pub enum OutputProfile {
     Custom,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum VideoPreset {
     Ultrafast,
     Superfast,
+    #[default]
     Veryfast,
     Faster,
     Fast,
-    #[default]
     Medium,
     Slow,
     Slower,
@@ -147,6 +147,18 @@ impl VideoPreset {
     }
 }
 
+/// Which H.264 encoder family to use. `Auto`/`Hardware` probe for a working
+/// GPU encoder (NVENC/QSV/AMF) at conversion time and fall back to libx264;
+/// `Software` always uses libx264.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum EncoderMode {
+    #[default]
+    Auto,
+    Hardware,
+    Software,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum AudioMode {
@@ -167,6 +179,8 @@ pub struct OutputSettings {
     pub crf: u8,
     #[serde(default)]
     pub preset: VideoPreset,
+    #[serde(default)]
+    pub encoder_mode: EncoderMode,
 }
 
 impl Default for OutputSettings {
@@ -175,7 +189,8 @@ impl Default for OutputSettings {
             container: OutputContainer::Mp4,
             profile: OutputProfile::Standard,
             crf: default_crf(),
-            preset: VideoPreset::Medium,
+            preset: VideoPreset::Veryfast,
+            encoder_mode: EncoderMode::Auto,
         }
     }
 }
@@ -282,6 +297,8 @@ pub struct ConversionProgress {
     pub indeterminate: bool,
     pub out_time_seconds: f64,
     pub speed: String,
+    /// Human-readable encoder actually in use, e.g. "NVENC (GPU)" or "libx264 (CPU)".
+    pub encoder: String,
     pub state: String,
 }
 
