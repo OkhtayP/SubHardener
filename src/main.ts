@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import "./style.css";
+import logoUrl from "./assets/logo.webp";
 
 type ToolStatus = {
   ffmpegAvailable: boolean;
@@ -165,18 +166,18 @@ app.innerHTML = `
   <div class="shell">
     <aside class="sidebar">
       <div class="brand-lockup">
-        <div class="brand-mark">S<span>•</span></div>
-        <div><div class="brand-name">SUBHARDENER</div><div class="brand-subtitle">VIDEO WORKSHOP</div></div>
+        <img class="brand-logo" src="${logoUrl}" alt="SubHardener" />
+        <div><div class="brand-name">SubHardener</div><div class="brand-subtitle">زیرنویس فارسی، روی ویدیو</div></div>
       </div>
-      <div class="workspace-label">فضای کار</div>
+      
       <nav class="nav-list" aria-label="ناوبری اصلی">
-        <button class="nav-item active" data-view="convert"><span class="nav-icon">◫</span><span>تبدیل زیرنویس</span><kbd>01</kbd></button>
-        <button class="nav-item" data-view="queue"><span class="nav-icon">≡</span><span>صف پردازش</span><kbd>02</kbd></button>
-        <button class="nav-item" data-view="settings"><span class="nav-icon">⌘</span><span>تنظیمات</span><kbd>03</kbd></button>
+        <button class="nav-item active" data-view="convert"><span class="nav-icon">▦</span><span>تبدیل</span></button>
+        <button class="nav-item" data-view="queue"><span class="nav-icon">Aa</span><span>صف پردازش</span></button>
+        <button class="nav-item" data-view="settings"><span class="nav-icon">⚙</span><span>تنظیمات</span></button>
       </nav>
       <div class="sidebar-spacer"></div>
       <div class="privacy-card"><span class="privacy-dot"></span><div><strong>پردازش محلی</strong><small>فایل‌ها از دستگاه خارج نمی‌شوند</small></div><span class="lock-icon">⌑</span></div>
-      <div class="sidebar-footer"><span>BUILD 1.0.0-RC.1</span><span>WINDOWS DESKTOP</span></div>
+      <div class="sidebar-footer"><span>نسخه ۱.۰.۰</span><span class="version-dot"></span></div>
     </aside>
 
     <main class="main-area">
@@ -198,10 +199,10 @@ app.innerHTML = `
             <section class="panel source-panel">
               <div class="panel-heading"><div class="step-number">01</div><div><h2>فایل ویدئو</h2><p>یک فایل ویدئویی برای شروع انتخاب کن.</p></div><span class="panel-index">SOURCE</span></div>
               <div class="drop-zone" id="video-dropzone">
-                <div class="drop-glyph"><span>＋</span><i></i></div>
-                <strong id="drop-title">ویدئو را اینجا انتخاب کن</strong>
-                <span id="drop-caption">MKV · MP4 · MOV · AVI · WebM و فرمت‌های متداول</span>
-                <button class="button button-secondary" id="choose-video">انتخاب فایل از سیستم <span>↖</span></button>
+                <div class="drop-glyph"><span>🎬</span><i>⬆</i></div>
+                <strong id="drop-title">ویدیو و زیرنویس را اینجا رها کنید</strong>
+                <span id="drop-caption">MP4, MKV, SRT, ASS</span>
+                <button class="button button-secondary" id="choose-video">یا انتخاب فایل از دستگاه</button>
               </div>
               <div class="media-card hidden" id="media-card">
                 <div class="file-emblem">VID</div>
@@ -242,7 +243,7 @@ app.innerHTML = `
             </section>
 
             <section class="panel output-panel">
-              <div class="panel-heading"><div class="step-number">04</div><div><h2>فرمت و پروفایل خروجی</h2><p>ظرف خروجی و پروفایل سازگاری را انتخاب کن.</p></div><span class="panel-index">OUTPUT</span></div>
+              <div class="panel-heading"><div class="step-number">04</div><div><h2>تنظیمات خروجی</h2><p>ظرف خروجی و پروفایل سازگاری را انتخاب کن.</p></div><span class="panel-index">OUTPUT</span></div>
               <div class="profile-row">
                 <button type="button" class="profile-option selected" data-container="mp4"><span class="profile-check">✓</span><div><strong>MP4 · H.264</strong><span>سازگاری گسترده با تلویزیون‌ها</span></div><b>ACTIVE</b></button>
                 <button type="button" class="profile-option" data-container="mkv"><span class="profile-check muted">○</span><div><strong>MKV · H.264</strong><span>پشتیبانی عالی از چند ترک صوتی</span></div><b>MKV</b></button>
@@ -287,8 +288,8 @@ app.innerHTML = `
 
           <aside class="settings-column">
             <section class="panel style-panel">
-              <div class="panel-heading"><div class="step-number">05</div><div><h2>ظاهر زیرنویس</h2><p>فونت فارسی، حفظ استایل ASS و تنظیمات رندر</p></div><span class="panel-index">STYLE</span></div>
-              <div class="subtitle-preview"><div class="preview-top"><span>TYPE PREVIEW</span><span class="preview-live"><i></i> SAMPLE</span></div><div class="preview-screen"><div class="film-grain"></div><span id="preview-text">این یک نمونه از زیرنویس فارسی است</span></div><div class="preview-caption">پیش‌نمایش ظاهر زیرنویس</div></div>
+              <div class="panel-heading"><div class="step-number">05</div><div><h2>پیش‌نمایش زیرنویس</h2><p>فونت فارسی، حفظ استایل ASS و تنظیمات رندر</p></div><span class="panel-index">STYLE</span></div>
+              <div class="subtitle-preview"><div class="preview-top"><span></span><span class="preview-live"><i></i> زنده</span></div><div class="preview-screen"><div class="film-grain"></div><span id="preview-text">سلام، این یک نمونه زیرنویس فارسی است</span></div><div class="preview-caption">پیش‌نمایش ظاهر زیرنویس</div></div>
               <label class="field-label" for="font-name">خانواده فونت (فونت‌های شناسایی‌شده سیستم)</label>
               <select id="font-name" class="select-control"><option selected>در حال شناسایی فونت‌ها…</option></select>
               <div id="font-warning" class="warning-box hidden"></div>
@@ -306,7 +307,7 @@ app.innerHTML = `
               <div class="style-note" id="persian-style-note"><span>✳</span> در حال بررسی پشتیبانی HarfBuzz و FriBidi برای رندر فارسی…</div>
             </section>
             <section class="panel run-panel">
-              <div class="run-head"><div><span class="panel-index">READY WHEN YOU ARE</span><h2>آماده‌سازی خروجی</h2></div><div class="run-icon">↗</div></div>
+              <div class="run-head"><div><h2 class="run-title-hidden">آماده‌سازی خروجی</h2></div><div class="run-icon">↗</div></div>
               <div class="progress-wrap hidden" id="progress-wrap"><div class="progress-meta"><span id="progress-state">در حال تبدیل…</span><strong id="progress-percent">0%</strong></div><div class="progress-track"><div id="progress-bar"></div></div><div class="progress-speed" id="progress-speed">سرعت: —</div></div>
               <button class="button button-primary" id="convert-button" disabled><span class="button-play">▶</span> شروع تبدیل <span class="button-arrow">←</span></button>
               <button class="button button-cancel hidden" id="cancel-button">لغو تبدیل</button>
