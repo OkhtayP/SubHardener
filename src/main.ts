@@ -289,6 +289,11 @@ app.innerHTML = `
                 </div>
               </div>
 
+              <div class="output-summary">
+                <div><span>کدک تصویر</span><strong>H.264 · yuv420p</strong></div>
+                <div><span>صدا</span><strong>کپی یا AAC-LC</strong></div>
+                <div><span>زیرنویس</span><strong>چسبیده روی تصویر</strong></div>
+              </div>
               <div class="estimate-box hidden" id="estimate-box">
                 <strong id="estimate-value">حجم تخمینی خروجی: —</strong>
                 <small id="estimate-disclaimer"></small>
