@@ -21,11 +21,12 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $url = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-shared-8.1.zip'
+          $url = 'https://github.com/aidevs-pt/ffmpeg-builds/releases/download/v9.1-1/ffmpeg-9.1-windows-x64.zip'
           Invoke-WebRequest $url -OutFile ffmpeg-lite.zip
+          $hash = (Get-FileHash ffmpeg-lite.zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne '851df3e0869c7ab0e58ed835ba53d363c600e4e99b648a84673e3867e2eaa53f') { throw "FFmpeg checksum mismatch: $hash" }
           Expand-Archive ffmpeg-lite.zip -DestinationPath ffmpeg-lite -Force
-          $bin = Get-ChildItem ffmpeg-lite -Recurse -Directory -Filter bin | Select-Object -First 1
-          if (-not $bin) { throw 'FFmpeg bin folder not found' }
+          $bin = Get-Item ffmpeg-lite
           $dest = 'src-tauri/resources/ffmpeg'
           New-Item -ItemType Directory -Force -Path $dest | Out-Null
           Copy-Item (Join-Path $bin.FullName 'ffmpeg.exe') $dest -Force
@@ -50,5 +51,4 @@ jobs:
           name: SubHardener-windows-lite
           path: |
             src-tauri/target/release/bundle/nsis/*.exe
-            src-tauri/target/release/bundle/msi/*.msi
           if-no-files-found: error
