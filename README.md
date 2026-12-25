@@ -35,6 +35,8 @@ Grab the latest installer from **[Releases](../../releases)**:
 | 🪶 **Lite** (recommended) | ~25 MB | Minimal FFmpeg: libass/HarfBuzz/FriBidi, libx264, AAC/MP3, AV1 decode | Almost everyone |
 | 🐘 **Full** | ~300 MB | Complete FFmpeg, every codec/filter, NSIS + MSI installers | Codec hoarders |
 
+**Difference?** Lite has everything the app itself needs: Persian hardsubbing, H.264, AAC/MP3 audio and reading most videos. It lacks extra codecs like Opus/VP9 and specialist FFmpeg filters the app never uses. Full is the same app with complete FFmpeg for rare, odd files. If unsure, take Lite.
+
 Both editions bundle FFmpeg and the Vazirmatn font — **nothing else to install**, no Python, no PATH setup, works fully offline. ✈️
 
 > ⚠️ **SmartScreen note:** the installer is not code-signed yet, so Windows may show *"Windows protected your PC"*. Click **More info → Run anyway**. Every release ships `SHA256SUMS.txt` so you can verify your download. Honest duck, honest warning. 🦆
