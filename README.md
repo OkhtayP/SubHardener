@@ -1,6 +1,6 @@
 <div align="center">
 
-![SubHardener — the duck who burns Persian subtitles properly](docs/banner.webp)
+![SubHardener — the duck who burns Persian subtitles properly](docs/banner.gif)
 
 <img src="src/assets/logo.webp" width="120" alt="SubHardener duck logo" />
 
