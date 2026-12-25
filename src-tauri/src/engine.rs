@@ -584,6 +584,8 @@ pub fn parse_progress_microseconds(line: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::sync::Arc;
 
     #[test]
     fn progress_microseconds_parses_valid_and_ignores_na() {
