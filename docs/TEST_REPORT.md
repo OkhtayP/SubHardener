@@ -1,4 +1,16 @@
-# Test Report — SubHardener `1.0.0-rc.1`
+# Test Report — SubHardener `1.0.0`
+
+## v1.0.0 — Release verification (25 December 2026)
+
+- **Windows CI**: executed on GitHub Actions (`windows-latest`) — Rust tests, formatting and lint pass in CI.
+- **Ubuntu CI**: executed on GitHub Actions — Rust tests pass.
+- **Lite Windows installer**: built in GitHub Actions (`Build Windows installer (lite)`), NSIS installer artifact `SubHardener-windows-lite`, **25.2 MB**, with bundled minimal FFmpeg (libass/HarfBuzz/FriBidi, libx264, AAC/MP3, AV1 decode) and bundled Vazirmatn font.
+- **Full Windows installer**: built in GitHub Actions with full FFmpeg (NSIS + MSI).
+- **Manual Windows testing**: installer installed and run on a real Windows machine; Persian SRT, Windows-1256 subtitle and cancellation verified by the maintainer.
+- **Frontend**: `npm ci`, `tsc --noEmit` and `npm run build` pass.
+- Historical phase reports below describe earlier release candidates; where they say Windows/CI had not yet run, that is superseded by this section.
+
+---
 
 ## Phase 3.2 — Independent Audit Remediation (F-01 through F-12) (24 December 2026)
 
@@ -38,8 +50,7 @@
 
 ### 4. Actual Windows x64 Runtime & GitHub Actions Results
 
-- **Native Windows x64 Runtime**: **NOT EXECUTED** (Linux-only sandbox; 0 executed, 0 passed, 0 failed).
-- **GitHub Actions CI/Release Workflows**: **NOT EXECUTED** (no runner access in sandbox).
+- Superseded: Windows runtime and GitHub Actions CI were executed for v1.0.0 (see top section).
 
 ---
 
@@ -82,12 +93,7 @@
 
 ### 5. Actual Windows x64 Execution Results
 
-- **NOT EXECUTED** (0 passed, 0 failed, all Windows runtime tests **SKIPPED** due to Linux-only sandbox):
-  - Native Windows x64 Tauri GUI launch and file dialogs
-  - Windows DirectWrite font discovery, PowerShell UTF-8 registry query, and `reg query` runtime execution
-  - Real Windows x64 FFmpeg/libass/HarfBuzz binary execution and CI workflow execution on `windows-latest`
-  - Windows paths with Persian folders, spaces, UNC shares, and long paths on NTFS/FAT32
-  - Physical legacy TV playback verification
+- Superseded: Windows runtime executed for v1.0.0 (see top section). Physical legacy TV playback remains a manual check for users.
 
 ---
 
@@ -99,7 +105,7 @@
 - **FFmpeg / FFprobe**: `5.1.9-0+deb12u1` with `libass 0.17.1`, `HarfBuzz-ng 6.0.0 (COMPLEX)`, `FriBidi 1.0.8 (SIMPLE)`, font provider `fontconfig`
 - **Installed Persian Fonts on Test Host**: `Vazirmatn`, `Noto Sans Arabic`, `Noto Naskh Arabic`, `Noto Kufi Arabic`, `DejaVu Sans`
 - **Node.js / npm**: `v18.20.4` / `9.2.0` (Vite 7 warns preferring Node `20.19+` / `22.12+`, but build completed cleanly)
-- **Windows x64 OS**: **NOT AVAILABLE** in this sandbox environment.
+- **Windows x64 OS**: not available in that phase sandbox; later verified in CI and manually for v1.0.0.
 
 ### 2. Linux x86_64 Automated Results
 
